@@ -34,6 +34,7 @@ from ..types import EQUITY_PANEL_COLUMNS, ExperimentConfig
 
 __all__ = [
     "RAW_PANEL_COLUMNS",
+    "STANDARD_CA_RATIOS",
     "apply_corporate_actions",
     "build_raw_panel",
     "build_security_master",
@@ -143,6 +144,45 @@ _CORWIN_SCHULTZ_K = 3.0 - 2.0 * math.sqrt(2.0)
 _LIMIT_LOCK_RET = 0.045
 _MIN_IMPLIED_MOVE = 0.005
 _CA_FACTOR_TOLERANCE = 0.01
+
+# Indian face-value splits/bonuses show up as a clean rational move in the
+# opening price relative to the previous close. NSE does not always adjust
+# ``prev_close`` on the ex-date, so when the corporate-actions API is missing
+# we infer the factor from that opening gap.
+STANDARD_CA_RATIOS: tuple[float, ...] = (
+    0.1,
+    0.2,
+    0.25,
+    1.0 / 3.0,
+    0.4,
+    0.5,
+    0.6,
+    2.0 / 3.0,
+    0.75,
+    0.8,
+    2.0,
+    4.0,
+    5.0,
+    10.0,
+)
+_CA_OPEN_GAP_MIN = 0.73
+_CA_OPEN_GAP_MAX = 1.75
+_CA_RATIO_TOLERANCE = 0.08
+_CA_INTRADAY_MIN = 0.78
+_CA_INTRADAY_MAX = 1.28
+_CA_PREV_CLOSE_UNCHANGED_TOLERANCE = 0.015
+
+# Real 12-character Indian equity ISIN (``IN9...`` partly-paid and debt
+# instruments are deliberately excluded): INE + 4 alphanumerics + "01" +
+# 3 alphanumerics.
+_EQUITY_ISIN_PATTERN = r"^INE[A-Z0-9]{4}01[A-Z0-9]{3}$"
+
+# A face-value split keeps the same 9-character ISIN prefix but CDSL issues a
+# new ISIN. Adjacent ISINs are considered one continuous history when the old
+# one ends within this many calendar days of the new one starting, or when the
+# overlap is no more than this many trading days.
+_SPLIT_ISIN_MAX_GAP_DAYS = 5
+_SPLIT_ISIN_MAX_OVERLAP_DAYS = 3
 
 
 # ---------------------------------------------------------------------------
@@ -618,7 +658,12 @@ def load_corporate_actions(raw_dir: str | Path) -> pl.DataFrame:
 def _discover_trade_dates(raw_dir: Path) -> list[date]:
     dates: set[date] = set()
 
-    def scan(subdir: str, pattern: re.Pattern[str], legacy: bool = False) -> None:
+    def scan(
+        subdir: str,
+        pattern: re.Pattern[str],
+        legacy: bool = False,
+        date_format: str = "%Y%m%d",
+    ) -> None:
         directory = raw_dir / subdir
         if not directory.is_dir():
             return
@@ -634,11 +679,13 @@ def _discover_trade_dates(raw_dir: Path) -> list[date]:
                     continue
             else:
                 try:
-                    dates.add(datetime.strptime(match.group(1), "%Y%m%d").date())
+                    dates.add(datetime.strptime(match.group(1), date_format).date())
                 except ValueError:
                     continue
 
-    scan("nse_full_bhav", _SEC_RE)
+    # ``sec_bhavdata_full_DDMMYYYY.csv`` is day-first, unlike the YYYYMMDD
+    # UDiFF archive names.
+    scan("nse_full_bhav", _SEC_RE, date_format="%d%m%Y")
     scan("nse_udiff_cm", _UDIFF_RE)
     scan("nse_legacy_cm", _LEGACY_RE, legacy=True)
     return sorted(dates)
@@ -692,6 +739,114 @@ def _load_day(raw_dir: Path, day: date) -> pl.DataFrame | None:
     return bhav.select(list(RAW_PANEL_COLUMNS))
 
 
+def _recover_missing_isins(panel: pl.DataFrame) -> pl.DataFrame:
+    """Fill missing ISINs from the nearest observed date for that symbol/series.
+
+    ``sec_bhavdata_full`` has no ISIN column. Historically the ETL borrowed a
+    global "last ISIN per symbol", which stamped pre-split dates with the
+    post-split ISIN. Here we instead use the nearest *prior* observation and
+    fall back to the nearest *subsequent* one only when no prior exists, so a
+    2020 row never inherits a 2022 ISIN by accident.
+    """
+    valid = pl.col("isin").is_not_null() & (pl.col("isin") != "")
+    if panel.filter(valid).is_empty():
+        return panel
+    known = (
+        panel.filter(valid)
+        .select(["symbol", "series", "trade_date", "isin"])
+        .unique(subset=["symbol", "series", "trade_date"], keep="last")
+        .sort(["symbol", "series", "trade_date"])
+    )
+    frame = panel.sort(["symbol", "series", "trade_date"])
+    frame = frame.join_asof(
+        known.rename({"isin": "_isin_prior"}),
+        on="trade_date",
+        by=["symbol", "series"],
+        strategy="backward",
+        check_sortedness=False,
+    ).join_asof(
+        known.rename({"isin": "_isin_next"}),
+        on="trade_date",
+        by=["symbol", "series"],
+        strategy="forward",
+        check_sortedness=False,
+    )
+    return frame.with_columns(
+        pl.when(valid)
+        .then(pl.col("isin"))
+        .otherwise(pl.coalesce([pl.col("_isin_prior"), pl.col("_isin_next")]))
+        .alias("isin")
+    ).drop(["_isin_prior", "_isin_next"])
+
+
+def _stitch_split_isins(frame: pl.DataFrame) -> pl.DataFrame:
+    """Stitch Indian face-value split ISIN changes back into one history.
+
+    CDSL issues a fresh ISIN when the face value changes (IRCTC
+    ``INE335Y01012`` -> ``INE335Y01020``, TATASTEEL ``INE081A01012`` ->
+    ``INE081A01020``). The two ISINs share the 9-character prefix and are
+    sequential in time, so every row in the group is canonicalised to the
+    latest ISIN.
+    """
+    if frame.is_empty() or "isin" not in frame.columns or "series" not in frame.columns:
+        return frame
+
+    equity = frame.filter(
+        (pl.col("series") == "EQ")
+        & pl.col("isin").is_not_null()
+        & pl.col("isin").str.contains(_EQUITY_ISIN_PATTERN)
+    )
+    if equity.is_empty():
+        return frame
+
+    intervals = (
+        equity.group_by(["symbol", "isin"])
+        .agg(
+            pl.col("trade_date").min().alias("first_date"),
+            pl.col("trade_date").max().alias("last_date"),
+            pl.col("trade_date").unique().alias("_dates"),
+        )
+        .with_columns(pl.col("isin").str.slice(0, 9).alias("_isin_prefix_9"))
+    )
+
+    mappings: list[dict[str, Any]] = []
+    for group in intervals.partition_by(["symbol", "_isin_prefix_9"], maintain_order=True):
+        if group.height < 2 or group["isin"].n_unique() < 2:
+            continue
+        ordered = group.sort("first_date")
+        rows = ordered.to_dicts()
+        sequential = True
+        for old_row, new_row in zip(rows, rows[1:], strict=False):
+            gap_days = (new_row["first_date"] - old_row["last_date"]).days
+            overlap_days = len(set(old_row["_dates"]) & set(new_row["_dates"]))
+            if gap_days < -_SPLIT_ISIN_MAX_GAP_DAYS and overlap_days > _SPLIT_ISIN_MAX_OVERLAP_DAYS:
+                sequential = False
+                break
+        if not sequential:
+            continue
+        canonical = ordered.sort("last_date").row(-1, named=True)["isin"]
+        for row in rows:
+            if row["isin"] != canonical:
+                mappings.append(
+                    {
+                        "symbol": row["symbol"],
+                        "isin": row["isin"],
+                        "_canonical_isin": canonical,
+                    }
+                )
+
+    if not mappings:
+        return frame
+    mapping = pl.DataFrame(
+        mappings,
+        schema={"symbol": pl.Utf8, "isin": pl.Utf8, "_canonical_isin": pl.Utf8},
+    ).unique(subset=["symbol", "isin"], keep="last")
+    frame = frame.join(mapping, on=["symbol", "isin"], how="left")
+    return frame.with_columns(
+        pl.coalesce([pl.col("_canonical_isin"), pl.col("isin")]).alias("isin")
+    ).drop("_canonical_isin")
+
+
 def build_raw_panel(raw_dir: str | Path) -> tuple[pl.DataFrame, dict[str, int]]:
     """Assemble the raw ISIN-keyed panel from every stored archive."""
     root = Path(raw_dir)
@@ -708,16 +863,10 @@ def build_raw_panel(raw_dir: str | Path) -> tuple[pl.DataFrame, dict[str, int]]:
 
     panel = pl.concat(frames, how="diagonal_relaxed")
 
-    # Recover ISINs missing from legacy bhavcopies from the symbol -> ISIN map.
-    known = (
-        panel.filter(pl.col("isin").is_not_null() & (pl.col("isin") != ""))
-        .group_by(["symbol", "series"])
-        .agg(pl.col("isin").mode().first().alias("isin_lookup"))
-    )
-    panel = panel.join(known, on=["symbol", "series"], how="left").with_columns(
-        pl.coalesce([pl.col("isin"), pl.col("isin_lookup")]).alias("isin")
-    )
-    panel = panel.drop("isin_lookup")
+    # Recover ISINs missing from sec_bhavdata_full-only days from the nearest
+    # observed date, then stitch face-value split ISIN changes together.
+    panel = _recover_missing_isins(panel)
+    panel = _stitch_split_isins(panel)
 
     total = panel.height
     panel = panel.filter(
@@ -886,8 +1035,65 @@ def apply_corporate_actions(
     ca_cap_diverges = pl.col("_has_ca_cap") & ((implied - ca_cap).abs() > _CA_FACTOR_TOLERANCE)
     use_implied = deviates & ~explained_by_div & (~pl.col("_has_ca_cap") | ca_cap_diverges)
 
+    # --- infer unadjusted face-value splits/bonuses from the opening gap --
+    lag_close = pl.col("_lag_close")
+    open_price = pl.col("open")
+    close_price = pl.col("close")
+    open_ratio = (
+        pl.when((lag_close > 0) & (open_price > 0))
+        .then(open_price / lag_close)
+        .otherwise(None)
+    )
+    prev_ratio = pl.when(lag_close > 0).then(prev_close / lag_close).otherwise(None)
+    intraday_ratio = pl.when(open_price > 0).then(close_price / open_price).otherwise(None)
+
+    valid_gap = (
+        (lag_close > 0) & (open_price > 0) & (close_price > 0) & (prev_close > 0)
+    )
+    prev_close_matches_lag = (prev_ratio - 1.0).abs() <= _CA_PREV_CLOSE_UNCHANGED_TOLERANCE
+    outside_band = (open_ratio < _CA_OPEN_GAP_MIN) | (open_ratio > _CA_OPEN_GAP_MAX)
+    frozen_bar = (
+        (open_price == pl.col("high"))
+        & (pl.col("high") == pl.col("low"))
+        & (pl.col("low") == close_price)
+    )
+    normal_intraday = (intraday_ratio >= _CA_INTRADAY_MIN) & (
+        intraday_ratio <= _CA_INTRADAY_MAX
+    )
+    has_capital_event = ca_cap.is_not_null() | pl.col("ca_event_type").fill_null("").str.contains(
+        "split|bonus"
+    )
+    # Only standard equity ISINs (``...01...``): this excludes partly-paid
+    # (``IN9...``), debt and rights-entitlement (``...20...``) units that gap
+    # on their first trading day for reasons that are not splits/bonuses.
+    equity_isin = pl.col("isin").fill_null("").str.contains(_EQUITY_ISIN_PATTERN)
+    snapped_ratio = pl.coalesce(
+        [
+            pl.when(((open_ratio / ratio) - 1.0).abs() <= _CA_RATIO_TOLERANCE)
+            .then(pl.lit(ratio, dtype=pl.Float64))
+            for ratio in STANDARD_CA_RATIOS
+        ]
+    )
+    inferred_ca = (
+        valid_gap
+        & prev_close_matches_lag
+        & outside_band
+        & ~frozen_bar
+        & normal_intraday
+        & equity_isin
+        & ~has_capital_event
+        & snapped_ratio.is_not_null()
+    ).fill_null(False)
+
     frame = frame.with_columns(
-        pl.when(use_implied)
+        pl.when(inferred_ca).then(snapped_ratio).otherwise(None).alias("_inferred_ca_ratio"),
+        inferred_ca.alias("_inferred_ca"),
+    )
+
+    frame = frame.with_columns(
+        pl.when(pl.col("_inferred_ca"))
+        .then(pl.col("_inferred_ca_ratio"))
+        .when(use_implied)
         .then(implied)
         .otherwise(pl.coalesce([ca_cap, pl.lit(1.0)]))
         .alias("_cap_factor_event"),
@@ -905,7 +1111,9 @@ def apply_corporate_actions(
     )
 
     reason = (
-        pl.when(missing_ca)
+        pl.when(pl.col("_inferred_ca"))
+        .then(pl.lit("inferred_from_open_gap"))
+        .when(missing_ca)
         .then(pl.lit("missing_ca_row"))
         .when(ca_mismatch)
         .then(pl.lit("ca_factor_mismatch"))
@@ -918,6 +1126,9 @@ def apply_corporate_actions(
     )
     frame = frame.with_columns(reason)
 
+    audit_factor = pl.when(pl.col("_inferred_ca")).then(pl.col("_inferred_ca_ratio")).otherwise(
+        pl.coalesce([ca_cap, pl.col("_div_factor")])
+    )
     audit = (
         frame.filter(pl.col("audit_reason").is_not_null())
         .select(
@@ -927,11 +1138,10 @@ def apply_corporate_actions(
                 "symbol",
                 "implied_factor",
                 pl.col("ca_event_type").fill_null("none"),
-                pl.coalesce([ca_cap, pl.col("_div_factor")]).alias("ca_factor"),
-                (implied - pl.coalesce([ca_cap, pl.col("_div_factor"), pl.lit(1.0)])).alias(
-                    "delta"
-                ),
+                audit_factor.alias("ca_factor"),
+                (implied - audit_factor).alias("delta"),
                 pl.col("audit_reason").alias("reason"),
+                pl.col("audit_reason").alias("status"),
             ]
         )
         .sort(["trade_date", "isin"])
@@ -961,7 +1171,11 @@ def apply_corporate_actions(
             (pl.col("high") * pl.col("price_adj_factor")).alias("adj_high"),
             (pl.col("low") * pl.col("price_adj_factor")).alias("adj_low"),
             (pl.col("close") * pl.col("price_adj_factor")).alias("adj_close"),
-            pl.when(pl.col("prev_close") > 0)
+            pl.when(pl.col("_inferred_ca"))
+            .then(
+                pl.col("close") / (pl.col("_lag_close") * pl.col("_inferred_ca_ratio")) - 1.0
+            )
+            .when(pl.col("prev_close") > 0)
             .then(pl.col("close") / pl.col("prev_close") - 1.0)
             .otherwise(0.0)
             .alias("ret_1d"),
@@ -970,18 +1184,26 @@ def apply_corporate_actions(
 
     # --- public corporate-actions table ----------------------------------
     applied = frame.filter(
-        pl.col("ca_event_type").is_not_null() | (pl.col("audit_reason") == "missing_ca_row")
+        pl.col("ca_event_type").is_not_null()
+        | pl.col("_inferred_ca")
+        | (pl.col("audit_reason") == "missing_ca_row")
     )
     ca_table = applied.select(
         [
             "isin",
             "symbol",
             pl.col("trade_date").alias("ex_date"),
-            pl.col("ca_event_type").fill_null("implied").alias("event_type"),
-            pl.coalesce([ca_cap, pl.col("ca_div_amount")]).alias("ratio"),
+            pl.when(pl.col("_inferred_ca"))
+            .then(pl.lit("inferred_split_bonus"))
+            .otherwise(pl.col("ca_event_type").fill_null("implied"))
+            .alias("event_type"),
+            pl.coalesce([ca_cap, pl.col("ca_div_amount"), pl.col("_inferred_ca_ratio")]).alias(
+                "ratio"
+            ),
             pl.col("ca_subject"),
             pl.col("implied_factor"),
             pl.col("_cap_factor_event").alias("applied_price_factor"),
+            pl.col("_cap_factor_event").alias("factor"),
             pl.col("_div_factor").alias("applied_div_factor"),
             pl.col("audit_reason").fill_null("ok").alias("audit_flag"),
             pl.when(pl.col("ca_event_type").is_null())
@@ -999,6 +1221,8 @@ def apply_corporate_actions(
             "_div_factor_event",
             "_div_factor",
             "_cap_factor_event",
+            "_inferred_ca",
+            "_inferred_ca_ratio",
             "_cap_log",
             "_tr_log",
             "_cap_total",
@@ -1320,6 +1544,48 @@ def connect_duckdb(curated_dir: str | Path) -> duckdb.DuckDBPyConnection:
     return connection
 
 
+def _rebase_split_factors(subset: pl.DataFrame) -> pl.DataFrame:
+    """Rebase adjustment factors so each ISIN ends every split at factor 1.0.
+
+    Corporate actions that happen in the holdout window (e.g. the RELIANCE
+    1:1 bonus in Oct 2024) would otherwise rescale the train window's adjusted
+    prices. Rebasing per split keeps each window self-contained.
+    """
+    if (
+        subset.is_empty()
+        or "price_adj_factor" not in subset.columns
+        or "tr_adj_factor" not in subset.columns
+    ):
+        return subset
+    last = (
+        subset.sort("trade_date")
+        .group_by("isin")
+        .agg(
+            pl.col("price_adj_factor").sort_by("trade_date").last().alias("_last_price_adj"),
+            pl.col("tr_adj_factor").sort_by("trade_date").last().alias("_last_tr_adj"),
+        )
+    )
+    subset = subset.join(last, on="isin", how="left")
+
+    def _scale(column: str) -> pl.Expr:
+        value = pl.col(column).fill_null(1.0)
+        return pl.when(value > 0).then(value).otherwise(1.0)
+
+    subset = subset.with_columns(
+        (pl.col("price_adj_factor") / _scale("_last_price_adj")).alias("price_adj_factor"),
+        (pl.col("tr_adj_factor") / _scale("_last_tr_adj")).alias("tr_adj_factor"),
+    )
+    subset = subset.with_columns(
+        [
+            (pl.col("open") * pl.col("price_adj_factor")).alias("adj_open"),
+            (pl.col("high") * pl.col("price_adj_factor")).alias("adj_high"),
+            (pl.col("low") * pl.col("price_adj_factor")).alias("adj_low"),
+            (pl.col("close") * pl.col("price_adj_factor")).alias("adj_close"),
+        ]
+    )
+    return subset.drop(["_last_price_adj", "_last_tr_adj"])
+
+
 def build_splits(
     curated_dir: str | Path,
     splits_dir: str | Path,
@@ -1341,6 +1607,7 @@ def build_splits(
             (pl.col("trade_date") >= pl.lit(start, dtype=pl.Date))
             & (pl.col("trade_date") <= pl.lit(end, dtype=pl.Date))
         )
+        subset = _rebase_split_factors(subset)
         out_dir = target_root / f"{name}_{start.isoformat()}_{end.isoformat()}"
         out_dir.mkdir(parents=True, exist_ok=True)
         subset.write_parquet(out_dir / "equity_daily.parquet")

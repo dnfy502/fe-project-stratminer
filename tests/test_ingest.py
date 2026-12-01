@@ -1119,3 +1119,323 @@ def test_run_etl_summary_is_consistent(etl_run: dict[str, object]) -> None:
 def test_etl_module_exposes_public_api() -> None:
     for name in ("run_etl", "compute_features", "apply_corporate_actions", "build_splits"):
         assert callable(getattr(etl, name))
+
+
+# ---------------------------------------------------------------------------
+# India real-world CA quirks: unadjusted prev_close + face-value split ISINs
+# ---------------------------------------------------------------------------
+
+IRCTC_OLD_ISIN = "INE335Y01012"
+IRCTC_NEW_ISIN = "INE335Y01020"
+RELIANCE_ISIN = "INE002A01018"
+
+_SPLIT_DAYS: list[date] = [
+    date(2021, 10, 25),
+    date(2021, 10, 26),
+    date(2021, 10, 27),
+    date(2021, 10, 28),  # IRCTC 5:1 split ex-date (NSE leaves prev_close unadjusted)
+    date(2021, 10, 29),  # CDSL assigns the post-split ISIN
+    date(2021, 11, 1),
+]
+
+# (open, high, low, close, prev_close)
+_SPLIT_PRICES: list[tuple[float, float, float, float, float]] = [
+    (4125.0, 4140.0, 4120.0, 4130.15, 4120.0),
+    (4135.0, 4155.0, 4130.0, 4140.0, 4130.15),
+    (4145.0, 4150.0, 4125.0, 4130.15, 4140.0),
+    (817.0, 920.0, 810.0, 913.5, 4130.15),
+    (920.0, 930.0, 910.0, 925.0, 913.5),
+    (928.0, 935.0, 922.0, 930.0, 925.0),
+]
+
+
+def _split_scenario_rows() -> list[dict[str, object]]:
+    isins = [IRCTC_OLD_ISIN] * 4 + [IRCTC_NEW_ISIN] * 2
+    rows: list[dict[str, object]] = []
+    for index, day in enumerate(_SPLIT_DAYS):
+        open_price, high, low, close, prev_close = _SPLIT_PRICES[index]
+        rows.append(
+            {
+                "trade_date": day,
+                "isin": isins[index],
+                "symbol": "IRCTC",
+                "series": "EQ",
+                "open": open_price,
+                "high": high,
+                "low": low,
+                "close": close,
+                "prev_close": prev_close,
+                "volume": 1_000_000.0,
+                "turnover_lacs": 1_000_000.0 * close / 1e5,
+                "deliv_qty": 400_000.0,
+                "deliv_per": 40.0,
+            }
+        )
+    return rows
+
+
+def _write_split_scenario_tree(raw_dir: Path) -> Path:
+    rows = _split_scenario_rows()
+    for index, day in enumerate(_SPLIT_DAYS):
+        _write_sec_csv(raw_dir / "nse_full_bhav" / f"sec_bhavdata_full_{day:%d%m%Y}.csv", rows, day)
+        # Day 0 is sec-only so the ISIN must be recovered from the nearest date.
+        if index > 0:
+            _write_udiff_zip(
+                raw_dir
+                / "nse_udiff_cm"
+                / f"BhavCopy_NSE_CM_0_0_0_{day:%Y%m%d}_F_0000.csv.zip",
+                rows,
+                day,
+            )
+    return raw_dir
+
+
+def test_missing_isin_uses_nearest_prior_not_global_last() -> None:
+    frame = pl.DataFrame(
+        {
+            "trade_date": [date(2020, 1, 1), date(2021, 1, 1), date(2022, 1, 1)],
+            "isin": ["INE111A01010", None, "INE111A01028"],
+            "symbol": ["ABC", "ABC", "ABC"],
+            "series": ["EQ", "EQ", "EQ"],
+        }
+    )
+    recovered = etl._recover_missing_isins(frame)
+    middle = recovered.filter(pl.col("trade_date") == date(2021, 1, 1)).row(0, named=True)
+    assert middle["isin"] == "INE111A01010"
+
+
+def test_face_value_split_with_unadjusted_prev_close_and_isin_change(tmp_path: Path) -> None:
+    raw = _write_split_scenario_tree(tmp_path / "raw")
+    panel, _ = build_raw_panel(raw)
+
+    # Both ISINs of the same 9-char prefix are stitched into one continuous line.
+    assert panel["isin"].unique().to_list() == [IRCTC_NEW_ISIN]
+    assert panel.height == len(_SPLIT_DAYS)
+
+    frame, actions, audit = etl.apply_corporate_actions(panel, None)
+    frame = frame.sort("trade_date")
+    ex_date = _SPLIT_DAYS[3]
+    lag_close = _SPLIT_PRICES[2][3]
+    close = _SPLIT_PRICES[3][3]
+
+    ex_row = frame.filter(pl.col("trade_date") == ex_date).row(0, named=True)
+    assert ex_row["prev_close"] == pytest.approx(lag_close)  # NSE left it unadjusted
+    assert ex_row["price_adj_factor"] == pytest.approx(1.0)
+    # True intraday move is ~+10.6%, not a fake -78% crash.
+    assert ex_row["ret_1d"] == pytest.approx(close / (lag_close * 0.2) - 1.0)
+    assert ex_row["ret_1d"] > 0.05
+
+    before = frame.filter(pl.col("trade_date") == _SPLIT_DAYS[2]).row(0, named=True)
+    assert before["price_adj_factor"] == pytest.approx(0.2)
+    assert before["adj_close"] == pytest.approx(lag_close * 0.2)
+    # adj_close is continuous across the ex-date (no 78% step down).
+    assert ex_row["adj_close"] / before["adj_close"] - 1.0 == pytest.approx(ex_row["ret_1d"])
+
+    inferred = actions.filter(pl.col("event_type") == "inferred_split_bonus")
+    assert inferred.height == 1
+    assert inferred["ex_date"].to_list() == [ex_date]
+    assert inferred["applied_price_factor"][0] == pytest.approx(0.2)
+    assert inferred["ratio"][0] == pytest.approx(0.2)
+
+    flagged = audit.filter(pl.col("isin") == IRCTC_NEW_ISIN)
+    assert flagged.height == 1
+    assert flagged["status"][0] == "inferred_from_open_gap"
+    assert flagged["ca_factor"][0] == pytest.approx(0.2)
+
+
+def _raw_panel(rows: list[dict[str, object]]) -> pl.DataFrame:
+    return pl.DataFrame(rows, schema=etl._raw_schema())
+
+
+def test_one_for_one_bonus_with_unadjusted_prev_close() -> None:
+    closes = [2650.0, 2660.0, 2655.7, 1334.35, 1340.0]
+    dates = [date(2024, 10, 23) + timedelta(days=offset) for offset in range(5)]
+    rows: list[dict[str, object]] = []
+    for index, day in enumerate(dates):
+        if index == 3:
+            open_price, high, low = 1337.0, 1340.0, 1330.0
+            prev_close = 2655.7  # unadjusted: RELIANCE 1:1 bonus Ex-date
+        else:
+            close = closes[index]
+            open_price, high, low = close - 2.0, close + 3.0, close - 3.0
+            prev_close = closes[index - 1] if index else close - 1.0
+        close = closes[index]
+        rows.append(
+            {
+                "trade_date": day,
+                "isin": RELIANCE_ISIN,
+                "symbol": "RELIANCE",
+                "series": "EQ",
+                "open": open_price,
+                "high": high,
+                "low": low,
+                "close": close,
+                "prev_close": prev_close,
+                "volume": 1_000_000.0,
+                "turnover_lacs": 1_000_000.0 * close / 1e5,
+                "deliv_qty": 400_000.0,
+                "deliv_per": 40.0,
+            }
+        )
+
+    frame, actions, audit = etl.apply_corporate_actions(_raw_panel(rows), None)
+    frame = frame.sort("trade_date")
+    ex_row = frame.filter(pl.col("trade_date") == dates[3]).row(0, named=True)
+
+    assert ex_row["price_adj_factor"] == pytest.approx(1.0)
+    assert ex_row["ret_1d"] == pytest.approx(1334.35 / (2655.7 * 0.5) - 1.0)
+    assert abs(ex_row["ret_1d"]) < 0.02  # ~+0.5%, not a fake -50% crash
+    assert frame.filter(pl.col("trade_date") == dates[2])["price_adj_factor"][0] == pytest.approx(
+        0.5
+    )
+
+    inferred = actions.filter(pl.col("event_type") == "inferred_split_bonus")
+    assert inferred["applied_price_factor"][0] == pytest.approx(0.5)
+    assert audit.filter(pl.col("isin") == RELIANCE_ISIN)["status"][0] == "inferred_from_open_gap"
+
+
+def test_locked_lower_circuit_is_not_inferred_as_split() -> None:
+    dates = [date(2024, 3, 4), date(2024, 3, 5), date(2024, 3, 6)]
+    rows = [
+        {
+            "trade_date": dates[0],
+            "isin": "INE005A01005",
+            "symbol": "LOCKED",
+            "series": "EQ",
+            "open": 101.0,
+            "high": 102.0,
+            "low": 99.0,
+            "close": 100.0,
+            "prev_close": 99.0,
+            "volume": 1000.0,
+            "turnover_lacs": 1.0,
+            "deliv_qty": 400.0,
+            "deliv_per": 40.0,
+        },
+        {
+            "trade_date": dates[1],
+            "isin": "INE005A01005",
+            "symbol": "LOCKED",
+            "series": "EQ",
+            "open": 101.0,
+            "high": 103.0,
+            "low": 100.0,
+            "close": 102.0,
+            "prev_close": 100.0,
+            "volume": 1000.0,
+            "turnover_lacs": 1.0,
+            "deliv_qty": 400.0,
+            "deliv_per": 40.0,
+        },
+        {
+            # Locked lower circuit: no intraday range and volume.
+            "trade_date": dates[2],
+            "isin": "INE005A01005",
+            "symbol": "LOCKED",
+            "series": "EQ",
+            "open": 71.4,
+            "high": 71.4,
+            "low": 71.4,
+            "close": 71.4,
+            "prev_close": 102.0,
+            "volume": 0.0,
+            "turnover_lacs": 0.0,
+            "deliv_qty": 0.0,
+            "deliv_per": 0.0,
+        },
+    ]
+
+    frame, actions, _ = etl.apply_corporate_actions(_raw_panel(rows), None)
+    ex_row = frame.filter(pl.col("trade_date") == dates[2]).row(0, named=True)
+
+    assert actions.is_empty()
+    assert ex_row["price_adj_factor"] == pytest.approx(1.0)
+    assert ex_row["ret_1d"] == pytest.approx(71.4 / 102.0 - 1.0)
+
+
+def _curated_panel_for_rebasing() -> pl.DataFrame:
+    days = [
+        date(2024, 1, 1),
+        date(2024, 1, 2),
+        date(2024, 1, 3),
+        date(2024, 1, 4),
+        date(2024, 1, 5),
+        date(2024, 1, 8),
+        date(2024, 1, 9),  # holdout bonus ex-date
+        date(2024, 1, 10),
+        date(2024, 1, 11),
+        date(2024, 1, 12),
+    ]
+    closes = [100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 106.0, 107.0, 108.0, 109.0]
+    # Bonus announced for the holdout window: 0.5 before 2024-01-09, 1.0 after.
+    factors = [0.5] * 6 + [1.0] * 4
+    scaled = list(zip(closes, factors, strict=True))
+    adj_open = [close * factor for close, factor in scaled]
+    adj_high = [(close + 1.0) * factor for close, factor in scaled]
+    adj_low = [(close - 1.0) * factor for close, factor in scaled]
+    adj_close = [close * factor for close, factor in scaled]
+    return pl.DataFrame(
+        {
+            "trade_date": days,
+            "isin": [RELIANCE_ISIN] * len(days),
+            "symbol": ["RELIANCE"] * len(days),
+            "series": ["EQ"] * len(days),
+            "open": closes,
+            "high": [close + 1.0 for close in closes],
+            "low": [close - 1.0 for close in closes],
+            "close": closes,
+            "prev_close": [closes[0]] + closes[:-1],
+            "volume": [1_000_000.0] * len(days),
+            "turnover_lacs": [100.0] * len(days),
+            "deliv_qty": [400_000.0] * len(days),
+            "deliv_per": [40.0] * len(days),
+            "price_adj_factor": factors,
+            "tr_adj_factor": factors,
+            "adj_open": adj_open,
+            "adj_high": adj_high,
+            "adj_low": adj_low,
+            "adj_close": adj_close,
+            "ret_1d": [0.0] * len(days),
+            "eq_mask": [True] * len(days),
+            "liq_mask": [True] * len(days),
+            "limit_lock_mask": [False] * len(days),
+            "tradable_mask": [True] * len(days),
+            "adv_20d_inr": [1e7] * len(days),
+            "vol_20d": [0.02] * len(days),
+            "spread_proxy_bps": [10.0] * len(days),
+        }
+    ).select(list(EQUITY_PANEL_COLUMNS))
+
+
+def test_split_local_factor_rebasing_isolates_holdout_bonus(tmp_path: Path) -> None:
+    curated = tmp_path / "curated"
+    etl.write_curated_panel(_curated_panel_for_rebasing(), curated)
+    config = _experiment_config().model_copy(
+        update={
+            "train_start": date(2024, 1, 1),
+            "train_end": date(2024, 1, 5),
+            "holdout_start": date(2024, 1, 8),
+            "holdout_end": date(2024, 1, 12),
+        }
+    )
+    build_splits(curated, tmp_path / "splits", config)
+
+    train_dir = tmp_path / "splits" / "train_2024-01-01_2024-01-05"
+    train = pl.read_parquet(train_dir / "equity_daily.parquet")
+    holdout = pl.read_parquet(
+        tmp_path / "splits" / "holdout_2024-01-08_2024-01-12" / "equity_daily.parquet"
+    )
+
+    # The train window ends at factor 1.0, so raw and adjusted closes agree.
+    assert train["price_adj_factor"].to_list() == pytest.approx([1.0] * 5)
+    assert train["adj_close"].to_list() == pytest.approx(train["close"].to_list())
+    assert train["adj_open"].to_list() == pytest.approx(train["open"].to_list())
+
+    # The holdout keeps its own pre-bonus scale (factor 0.5 before the ex-date).
+    holdout = holdout.sort("trade_date")
+    first = holdout.filter(pl.col("trade_date") == date(2024, 1, 8)).row(0, named=True)
+    last = holdout.filter(pl.col("trade_date") == date(2024, 1, 12)).row(0, named=True)
+    assert first["price_adj_factor"] == pytest.approx(0.5)
+    assert first["adj_close"] == pytest.approx(105.0 * 0.5)
+    assert last["price_adj_factor"] == pytest.approx(1.0)
+
