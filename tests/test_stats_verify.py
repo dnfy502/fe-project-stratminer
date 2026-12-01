@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from datetime import date, timedelta
 
 import numpy as np
@@ -368,6 +369,133 @@ def test_trim_fails_lottery_ticket_strategy() -> None:
     assert not gate.passed, gate
     assert gate.status == "FAIL"
     assert metrics.total_return < 0.0
+
+
+# ---------------------------------------------------------------------------
+# Portfolio-level top-trade trimming (Wave 7)
+# ---------------------------------------------------------------------------
+
+
+def _portfolio_trade(index: int, entry: date, exit_: date, net_pnl: float) -> TradeRecord:
+    return TradeRecord(
+        isin=f"INE{index:07d}",
+        symbol=f"SYM{index:03d}",
+        entry_date=entry,
+        exit_date=exit_,
+        shares=10,
+        entry_price=100.0,
+        exit_price=100.0 + net_pnl / 10.0,
+        gross_pnl=net_pnl,
+        total_cost=0.0,
+        net_pnl=net_pnl,
+        return_pct=net_pnl / 100.0,
+        holding_days=(exit_ - entry).days,
+    )
+
+
+def _staggered_portfolio(
+    pnl_for_index: Callable[[int], float],
+) -> tuple[list[TradeRecord], list[date], list[tuple[int, int]]]:
+    """20 stocks, 10 staggered trades each, so ~10 names are always held."""
+
+    n_stocks, n_per_stock, n_days, holding = 20, 10, 252, 12
+    total = n_stocks * n_per_stock
+    dates = [date(2024, 1, 1) + timedelta(days=i) for i in range(n_days)]
+    trades: list[TradeRecord] = []
+    windows: list[tuple[int, int]] = []
+    for slot in range(n_per_stock):
+        for stock in range(n_stocks):
+            index = slot * n_stocks + stock
+            start = int(index * n_days / total)
+            end = min(start + holding, n_days - 1)
+            trades.append(
+                _portfolio_trade(index, dates[start], dates[end], float(pnl_for_index(index)))
+            )
+            windows.append((start, end + 1))
+    return trades, dates, windows
+
+
+def test_trim_portfolio_daily_pnl_passes_diversified_book() -> None:
+    # Top 5% (10 of 200) trades carry ~30% of total PnL but are spread through
+    # the year, so a diversified book must survive their removal.
+    lucky = set(range(5, 200, 20))
+    trades, dates, _ = _staggered_portfolio(
+        lambda index: 4_000.0 if index in lucky else 500.0
+    )
+    rng = np.random.default_rng(3)
+    daily_returns = rng.normal(0.0006, 0.006, size=len(dates))
+
+    metrics, gate = trim_top_trades_test(
+        trades,
+        initial_capital_inr=1_000_000.0,
+        start_date=dates[0],
+        end_date=dates[-1],
+        trim_pct=0.05,
+        min_trimmed_sharpe=0.5,
+        daily_dates=dates,
+        daily_returns=daily_returns,
+    )
+
+    assert gate.details["method"] == "portfolio_daily_pnl"
+    assert gate.passed, gate
+    assert metrics.num_trades == 190
+    assert metrics.sharpe >= 0.8
+    assert 0.2 <= gate.details["removed_pnl_share"] <= 0.35
+    assert gate.details["removed_trades"] == 10
+
+
+def test_trim_portfolio_daily_pnl_fails_lottery_ticket_book() -> None:
+    lucky = set(range(5, 200, 20))
+    trades, dates, windows = _staggered_portfolio(
+        lambda index: 50_000.0 if index in lucky else -100.0
+    )
+    initial = 1_000_000.0
+    daily_returns = np.full(len(dates), -0.0008)
+    for trade, (lo, hi) in zip(trades, windows, strict=True):
+        if trade.net_pnl > 0.0:
+            daily_returns[lo:hi] += trade.net_pnl / initial / (hi - lo)
+
+    metrics, gate = trim_top_trades_test(
+        trades,
+        initial_capital_inr=initial,
+        start_date=dates[0],
+        end_date=dates[-1],
+        trim_pct=0.05,
+        min_trimmed_sharpe=0.5,
+        daily_dates=dates,
+        daily_returns=daily_returns,
+    )
+
+    assert gate.details["method"] == "portfolio_daily_pnl"
+    assert not gate.passed, gate
+    assert gate.details["removed_pnl_share"] > 1.0
+    assert metrics.total_return <= 0.0 or metrics.sharpe < 0.5
+
+
+def test_trim_removing_losers_never_inflates_sharpe() -> None:
+    trades, dates, _ = _staggered_portfolio(
+        lambda index: -100.0 - (index % 5) * 25.0
+    )
+    rng = np.random.default_rng(17)
+    daily_returns = rng.normal(-0.0004, 0.004, size=len(dates))
+    base_sharpe = float(
+        np.mean(daily_returns) / np.std(daily_returns, ddof=1) * math.sqrt(252.0)
+    )
+
+    metrics, gate = trim_top_trades_test(
+        trades,
+        initial_capital_inr=1_000_000.0,
+        start_date=dates[0],
+        end_date=dates[-1],
+        trim_pct=0.05,
+        min_trimmed_sharpe=0.5,
+        daily_dates=dates,
+        daily_returns=daily_returns,
+    )
+
+    assert gate.details["method"] == "portfolio_daily_pnl"
+    assert metrics.sharpe <= base_sharpe + 1e-9
+    assert gate.details["trimmed_sharpe"] <= base_sharpe + 1e-9
 
 
 # ---------------------------------------------------------------------------

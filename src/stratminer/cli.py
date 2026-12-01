@@ -42,6 +42,7 @@ COMMANDS = (
     "inspect",
     "scaffold-candidate",
     "dashboard",
+    "feedback",
     "kite-test",
     "kite-backfill",
 )
@@ -1036,6 +1037,86 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_feedback(args: argparse.Namespace) -> int:
+    """Write or list agent feedback records (bugs, gate diagnoses, ideas)."""
+
+    from .registry.feedback import append_feedback, load_feedback
+
+    project_root = get_project_root()
+    config_path = _resolve_config(args.config)
+    experiment_id = "default"
+    if config_path is not None:
+        try:
+            experiment_id = load_experiment_config(config_path).experiment_id
+        except (FileNotFoundError, ValueError) as exc:
+            console.print(f"[red]experiment config error:[/red] {exc}")
+            return 1
+
+    if args.list_mode:
+        items = load_feedback(
+            project_root,
+            experiment_id=experiment_id if config_path is not None else None,
+            island=args.island,
+            agent=args.agent,
+            category=args.category,
+            limit=args.limit,
+        )
+        if args.json:
+            _emit_json(items)
+            return 0
+        if not items:
+            console.print("No feedback recorded yet.")
+            return 0
+        styles = {"low": "dim", "medium": "yellow", "high": "bright_red", "blocker": "bold red"}
+        console.rule(f"Agent feedback — {len(items)} record(s)")
+        for item in items:
+            severity = str(item.get("severity") or "")
+            trial = item.get("trial_id")
+            console.print(
+                f"[{styles.get(severity, '')}]{severity.upper()}[/] "
+                f"[cyan]{item.get('category', '')}[/cyan] "
+                f"[bold]{item.get('title', '')}[/bold]"
+            )
+            console.print(
+                f"  [dim]{str(item.get('timestamp') or '')[:19].replace('T', ' ')} · "
+                f"{item.get('island', '')} / {item.get('agent', '')}"
+                f"{' · trial ' + str(trial) if trial else ''}[/dim]"
+            )
+            if item.get("detail"):
+                console.print(f"  {item.get('detail')}")
+        return 0
+
+    missing = [
+        flag
+        for flag in ("island", "agent", "category", "title", "detail")
+        if not getattr(args, flag)
+    ]
+    if missing:
+        rendered = ", ".join("--" + name.replace("_", "-") for name in missing)
+        console.print(f"[red]missing required feedback fields:[/red] {rendered}")
+        return 2
+
+    record = append_feedback(
+        project_root,
+        experiment_id=experiment_id,
+        island=args.island,
+        agent=args.agent,
+        category=args.category,
+        severity=args.severity,
+        title=args.title,
+        detail=args.detail,
+        trial_id=args.trial_id,
+    )
+    if args.json:
+        _emit_json(record)
+        return 0
+    console.print(
+        f"[green]Feedback recorded[/green] [cyan]{record['feedback_id']}[/cyan] "
+        f"({record['severity']} · {record['category']}) {record['title']}"
+    )
+    return 0
+
+
 def _kite_error_text(exc: BaseException) -> str:
     """Return a secret-free error label.
 
@@ -1380,6 +1461,35 @@ def build_parser() -> argparse.ArgumentParser:
     dashboard.add_argument("--port", type=int, default=8765, help="port (default: 8765)")
     dashboard.add_argument("--config", help="experiment config path")
     dashboard.set_defaults(func=_cmd_dashboard)
+
+    from .registry.feedback import FEEDBACK_CATEGORIES, FEEDBACK_SEVERITIES
+
+    feedback = subparsers.add_parser(
+        "feedback",
+        help="log diagnoses, bugs and feature requests upward to the coordinator",
+    )
+    feedback.add_argument("--config", help="experiment config path")
+    feedback.add_argument("--island", help="island label that produced the feedback")
+    feedback.add_argument("--agent", help="agent label that produced the feedback")
+    feedback.add_argument("--category", choices=FEEDBACK_CATEGORIES, help="feedback category")
+    feedback.add_argument(
+        "--severity",
+        choices=FEEDBACK_SEVERITIES,
+        default="medium",
+        help="feedback severity (default: medium)",
+    )
+    feedback.add_argument("--title", help="one-line summary")
+    feedback.add_argument("--detail", help="full diagnosis, reproduction steps or proposal")
+    feedback.add_argument("--trial-id", help="optional related trial id")
+    feedback.add_argument(
+        "--list",
+        action="store_true",
+        dest="list_mode",
+        help="list recorded feedback instead of writing a new record",
+    )
+    feedback.add_argument("--limit", type=int, default=50, help="max records to list (default: 50)")
+    feedback.add_argument("--json", action="store_true", help="emit strict JSON")
+    feedback.set_defaults(func=_cmd_feedback)
 
     kite_test = subparsers.add_parser(
         "kite-test", help="authenticate with Kite and fetch 10 days of NSE:RELIANCE"

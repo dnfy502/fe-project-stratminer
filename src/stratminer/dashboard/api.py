@@ -20,6 +20,8 @@ from typing import Any
 
 import polars as pl
 
+from ..registry.feedback import load_feedback
+
 __all__ = ["DashboardDataProvider"]
 
 _MAX_EQUITY_POINTS = 200
@@ -839,6 +841,23 @@ class DashboardDataProvider:
             )
         return _jsonable(curves)
 
+    # -- public: agent feedback ------------------------------------------
+    def get_feedback(
+        self,
+        island: str | None = None,
+        agent: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """Newest-first feedback records for the Agent Feedback panel."""
+
+        records = load_feedback(
+            self.project_root,
+            island=island,
+            agent=agent,
+            limit=max(int(limit), 0),
+        )
+        return _jsonable(records)
+
     # -- public: activity feed --------------------------------------------
     def get_activity_feed(self, limit: int = 40, island: str | None = None) -> list[dict[str, Any]]:
         trials = self._build_trials()
@@ -1026,6 +1045,25 @@ class DashboardDataProvider:
                     hypothesis=None,
                     sharpe=None,
                     status="live" if heartbeat["fresh"] else "idle",
+                )
+            )
+
+        for record in self.get_feedback(island=island, limit=max(int(limit), 0)):
+            severity = str(record.get("severity") or "medium")
+            status = "fail" if severity in {"high", "blocker"} else "warn"
+            events.append(
+                self._event(
+                    kind="feedback",
+                    event=str(record.get("category") or "feedback"),
+                    timestamp=record.get("timestamp"),
+                    trial_id=record.get("trial_id"),
+                    strategy_name=None,
+                    island=str(record.get("island") or "default"),
+                    agent=str(record.get("agent") or "default"),
+                    message=str(record.get("title") or "agent feedback"),
+                    hypothesis=record.get("detail"),
+                    sharpe=None,
+                    status=status,
                 )
             )
 

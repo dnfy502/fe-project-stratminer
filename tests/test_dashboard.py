@@ -20,7 +20,7 @@ import polars as pl
 import pytest
 
 from stratminer.dashboard import create_server
-from stratminer.registry import TrialRegistry
+from stratminer.registry import TrialRegistry, append_feedback
 from stratminer.types import (
     BacktestResult,
     ExperimentConfig,
@@ -483,6 +483,28 @@ def _build_project(root: Path) -> Path:
         ),
         encoding="utf-8",
     )
+
+    append_feedback(
+        root,
+        experiment_id=EXPERIMENT_ID,
+        island="portfolio_opt",
+        agent="momentum_agent",
+        category="gate_diagnosis",
+        severity="high",
+        title="Trim gate understates diversified Sharpe",
+        detail="A 100-name book loses most of its Sharpe after trimming 5% of trades.",
+        trial_id=ALPHA,
+    )
+    append_feedback(
+        root,
+        experiment_id=EXPERIMENT_ID,
+        island="mean_reversion",
+        agent="statarb_agent",
+        category="feature_request",
+        severity="low",
+        title="Add sector-neutral weighting",
+        detail="Please support sector-neutral portfolio construction in Tier 1.",
+    )
     return root
 
 
@@ -709,6 +731,58 @@ def test_equity_curves_and_activity_feed(client: httpx.Client) -> None:
     assert all(event["island"] == "mean_reversion" for event in only_reversion)
 
 
+def test_feedback_endpoint_and_filters(client: httpx.Client) -> None:
+    feedback = _get(client, "/api/feedback").json()
+    assert isinstance(feedback, list)
+    assert len(feedback) == 2
+    for item in feedback:
+        assert {
+            "feedback_id",
+            "timestamp",
+            "island",
+            "agent",
+            "category",
+            "severity",
+            "title",
+            "detail",
+            "status",
+        } <= set(item)
+
+    portfolio = _get(client, "/api/feedback?island=portfolio_opt").json()
+    assert len(portfolio) == 1
+    assert portfolio[0]["agent"] == "momentum_agent"
+    assert portfolio[0]["severity"] == "high"
+    assert portfolio[0]["trial_id"] == ALPHA
+
+    momentum = _get(client, "/api/feedback?agent=momentum_agent").json()
+    assert [item["feedback_id"] for item in momentum] == [portfolio[0]["feedback_id"]]
+
+    combined = _get(
+        client, "/api/feedback?island=mean_reversion&agent=statarb_agent"
+    ).json()
+    assert len(combined) == 1
+    assert combined[0]["category"] == "feature_request"
+
+    assert len(_get(client, "/api/feedback?limit=1").json()) == 1
+    assert _get(client, "/api/feedback?island=missing").json() == []
+
+
+def test_feedback_events_in_activity_feed(client: httpx.Client) -> None:
+    feed = _get(client, "/api/feed?limit=80").json()
+    feedback_events = [event for event in feed if event["kind"] == "feedback"]
+    assert len(feedback_events) == 2
+    titles = {event["message"] for event in feedback_events}
+    assert "Trim gate understates diversified Sharpe" in titles
+    assert "Add sector-neutral weighting" in titles
+    for event in feedback_events:
+        assert {"island", "agent", "timestamp"} <= set(event)
+
+    reversion = _get(client, "/api/feed?island=mean_reversion&limit=80").json()
+    reversion_feedback = [event for event in reversion if event["kind"] == "feedback"]
+    assert len(reversion_feedback) == 1
+    assert reversion_feedback[0]["agent"] == "statarb_agent"
+
+
 def test_unknown_api_endpoint_returns_404(client: httpx.Client) -> None:
     response = client.get("/api/nope")
     assert response.status_code == 404
@@ -733,4 +807,5 @@ def test_empty_project_is_safe(tmp_path: Path) -> None:
             assert http.get("/api/trials").json() == []
             assert http.get("/api/curves").json() == []
             assert http.get("/api/feed").json() == []
+            assert http.get("/api/feedback").json() == []
             assert http.get("/api/trial/none").status_code == 404

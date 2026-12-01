@@ -183,6 +183,30 @@
   .feed-msg { font-size: 11.5px; color: #b7c4d3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .feed-sub { font-size: 10px; color: var(--muted-2); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+  /* ---------- agent feedback ---------- */
+  .feedback-list { display: flex; flex-direction: column; max-height: 430px; overflow-y: auto; scrollbar-width: thin; }
+  .feedback-item { display: flex; flex-direction: column; gap: 6px; padding: 12px 15px; border-top: 1px solid var(--line-soft); }
+  .feedback-item:first-child { border-top: 0; }
+  .feedback-item:hover { background: rgba(148, 163, 184, 0.04); }
+  .feedback-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .feedback-title { font-size: 12.5px; font-weight: 600; color: #dbe6f3; }
+  .feedback-time { margin-left: auto; font-family: var(--mono); font-size: 10px; color: var(--muted-2); }
+  .feedback-detail {
+    font-size: 11.5px; color: #aab8c8; line-height: 1.5; white-space: pre-wrap;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .feedback-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .fb-pill {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+    font-size: 9.5px; font-weight: 750; letter-spacing: 0.05em; text-transform: uppercase;
+    border: 1px solid var(--line); color: #aebdcf; background: rgba(148, 163, 184, 0.06);
+  }
+  .fb-pill.sev-low { color: #9fb0c4; border-color: #2a3a4d; }
+  .fb-pill.sev-medium { color: #fde0a4; border-color: rgba(251, 191, 36, 0.36); background: rgba(251, 191, 36, 0.09); }
+  .fb-pill.sev-high { color: #ffc4cd; border-color: rgba(251, 113, 133, 0.4); background: rgba(251, 113, 133, 0.1); }
+  .fb-pill.sev-blocker { color: #fff1f4; border-color: rgba(251, 113, 133, 0.7); background: rgba(190, 18, 60, 0.34); }
+  .fb-pill.cat { color: #9ec0e8; border-color: #2a3d54; background: rgba(96, 165, 250, 0.07); }
+
   /* ---------- workspace ---------- */
   .workspace { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .chart-wrap { position: relative; padding: 6px 6px 2px; }
@@ -421,6 +445,16 @@
           </div>
         </section>
 
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Agent Feedback &amp; Suggestions</h2>
+            <span class="hint" id="feedback-count">—</span>
+          </div>
+          <div class="feedback-list" id="feedback-list">
+            <div class="empty">No feedback yet.<br>Agents log diagnoses via <span class="mono">stratminer feedback</span>.</div>
+          </div>
+        </section>
+
         <div id="detail"></div>
       </section>
     </div>
@@ -440,6 +474,7 @@
     trials: [],
     curves: [],
     feed: [],
+    feedback: [],
     detail: null,
     island: null,
     agent: null,
@@ -573,16 +608,21 @@
       const islandQS = state.island ? "?island=" + encodeURIComponent(state.island) : "";
       const feedQS = "?limit=80" + (state.island ? "&island=" + encodeURIComponent(state.island) : "");
       const curveQS = "?limit=10" + (state.island ? "&island=" + encodeURIComponent(state.island) : "");
-      const [overview, trials, curves, feed] = await Promise.all([
+      const feedbackQS = "?limit=50" +
+        (state.island ? "&island=" + encodeURIComponent(state.island) : "") +
+        (state.agent ? "&agent=" + encodeURIComponent(state.agent) : "");
+      const [overview, trials, curves, feed, feedback] = await Promise.all([
         getJSON("/api/overview"),
         getJSON("/api/trials" + islandQS),
         getJSON("/api/curves" + curveQS),
         getJSON("/api/feed" + feedQS),
+        getJSON("/api/feedback" + feedbackQS),
       ]);
       state.overview = overview;
       state.trials = Array.isArray(trials) ? trials : [];
       state.curves = Array.isArray(curves) ? curves : [];
       state.feed = Array.isArray(feed) ? feed : [];
+      state.feedback = Array.isArray(feedback) ? feedback : [];
       state.lastUpdated = Date.now();
       setError(null);
 
@@ -747,6 +787,7 @@
       if (k === "mined") return "info";
       if (k === "heartbeat") return "live";
       if (k === "holdout") return "warn";
+      if (k === "feedback") return "warn";
       return "neutral";
     };
     $("feed").innerHTML = feed.slice(0, 40).map((event) => {
@@ -762,6 +803,38 @@
           (sub ? '<div class="feed-sub">' + esc(sub) + "</div>" : "") +
         "</div>" +
       "</div>";
+    }).join("");
+  }
+
+  // ---------- agent feedback ----------
+  function renderFeedback() {
+    const items = state.feedback || [];
+    $("feedback-count").textContent = items.length
+      ? items.length + (items.length === 1 ? " note" : " notes")
+      : "none";
+    if (!items.length) {
+      $("feedback-list").innerHTML =
+        '<div class="empty">No feedback yet.<br>Agents log diagnoses via <span class="mono">stratminer feedback</span>.</div>';
+      return;
+    }
+    $("feedback-list").innerHTML = items.map((item) => {
+      const severity = String(item.severity || "medium").toLowerCase();
+      const category = String(item.category || "other");
+      const meta = [];
+      if (item.island) meta.push('<span class="tag island">' + esc(item.island) + "</span>");
+      if (item.agent) meta.push('<span class="tag agent">' + esc(item.agent) + "</span>");
+      if (item.trial_id) meta.push('<span class="tag">trial · ' + esc(item.trial_id) + "</span>");
+      if (item.feedback_id) meta.push('<span class="tag">' + esc(item.feedback_id) + "</span>");
+      return '<article class="feedback-item">' +
+        '<div class="feedback-head">' +
+          '<span class="fb-pill sev-' + esc(severity) + '">' + esc(severity) + "</span>" +
+          '<span class="fb-pill cat">' + esc(category) + "</span>" +
+          '<span class="feedback-title">' + esc(item.title || "") + "</span>" +
+          '<span class="feedback-time" title="' + esc(item.timestamp || "") + '">' + esc(timeLabel(item.timestamp)) + "</span>" +
+        "</div>" +
+        (item.detail ? '<div class="feedback-detail">' + esc(item.detail) + "</div>" : "") +
+        (meta.length ? '<div class="feedback-meta">' + meta.join("") + "</div>" : "") +
+      "</article>";
     }).join("");
   }
 
@@ -1250,6 +1323,7 @@
     renderKpis();
     renderIslands();
     renderFeed();
+    renderFeedback();
     renderChart();
     renderTable();
     renderDetail();

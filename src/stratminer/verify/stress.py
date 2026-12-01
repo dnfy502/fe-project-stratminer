@@ -18,6 +18,7 @@ The suite is decoupled from the backtest package: callers inject a
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Any
@@ -461,39 +462,133 @@ def trim_top_trades_test(
     *,
     trim_pct: float = 0.05,
     min_trimmed_sharpe: float = 0.5,
+    daily_dates: Sequence[date] | None = None,
+    daily_returns: Sequence[float] | None = None,
 ) -> tuple[PerformanceMetrics, GateCheckResult]:
-    """Remove the luckiest ``trim_pct`` of trades and re-evaluate the edge."""
+    """Remove the luckiest ``trim_pct`` of trades and re-evaluate the edge.
+
+    When a portfolio daily return series is supplied, the gate removes each
+    trimmed trade's *portfolio contribution* from the days it was open. That
+    preserves diversification: a 40-name book is no longer penalised as if it
+    held one position at a time. Without a daily series we fall back to the
+    legacy trade-list equity progression.
+    """
     n_trades = len(trades)
+    daily_ok = (
+        daily_dates is not None
+        and daily_returns is not None
+        and len(daily_dates) > 0
+        and len(daily_dates) == len(daily_returns)
+    )
+
     if n_trades == 0:
-        metrics = _metrics_from_trades(
-            [], initial_capital_inr, start_date, end_date
-        )
+        if daily_ok:
+            metrics = _metrics_from_returns(
+                list(daily_returns) if daily_returns is not None else (),
+                start_date=start_date,
+                end_date=end_date,
+                num_trades=0,
+            )
+            metrics = metrics.model_copy(update={"avg_holding_days": 0.0})
+            method = "portfolio_daily_pnl"
+        else:
+            metrics = _metrics_from_trades(
+                [], initial_capital_inr, start_date, end_date
+            )
+            method = "trade_list_fallback"
         return metrics, GateCheckResult(
             name="trim_top_trades",
             passed=False,
             status="FAIL",
             summary="no trades to verify",
-            details={"trim_pct": trim_pct, "n_trades": 0},
+            details={
+                "method": method,
+                "trim_pct": float(trim_pct),
+                "n_trades": 0,
+                "n_trimmed": 0,
+                "removed_trades": 0,
+                "removed_pnl_inr": 0.0,
+                "trimmed_sharpe": float(metrics.sharpe),
+                "trimmed_cagr": float(metrics.cagr),
+                "min_trimmed_sharpe": float(min_trimmed_sharpe),
+            },
         )
 
     k = max(1, int(math.ceil(n_trades * float(trim_pct))))
     ranked = sorted(trades, key=lambda t: t.net_pnl, reverse=True)
     trimmed = ranked[k:]
     removed = ranked[:k]
-    metrics = _metrics_from_trades(trimmed, initial_capital_inr, start_date, end_date)
+    removed_pnl = float(sum(t.net_pnl for t in removed))
+    total_pnl = float(sum(t.net_pnl for t in trades))
+
+    if daily_ok:
+        date_grid = sorted(daily_dates if daily_dates is not None else ())
+        base_rets = np.asarray(
+            list(daily_returns) if daily_returns is not None else (),
+            dtype=float,
+        )
+        n_days = len(date_grid)
+        equity_prev = np.empty(n_days, dtype=float)
+        equity_prev[0] = float(initial_capital_inr)
+        for index in range(1, n_days):
+            equity_prev[index] = max(
+                equity_prev[index - 1] * (1.0 + float(base_rets[index - 1])),
+                1e-9,
+            )
+
+        removed_daily_pnl = np.zeros(n_days, dtype=float)
+        for trade in removed:
+            # Removing a losing trade must never inflate returns: only positive
+            # PnL is subtracted from the portfolio's daily returns.
+            pnl = max(float(trade.net_pnl), 0.0)
+            if pnl == 0.0:
+                continue
+            lo = bisect_left(date_grid, trade.entry_date)
+            hi = bisect_right(date_grid, trade.exit_date)
+            if hi <= lo:
+                idx = min(
+                    max(bisect_left(date_grid, trade.exit_date), 0),
+                    n_days - 1,
+                )
+                lo, hi = idx, idx + 1
+            removed_daily_pnl[lo:hi] += pnl / float(hi - lo)
+
+        trimmed_daily_returns = np.clip(
+            base_rets - removed_daily_pnl / np.maximum(equity_prev, 1e-9),
+            -0.999,
+            None,
+        )
+        metrics = _metrics_from_returns(
+            trimmed_daily_returns,
+            start_date=start_date,
+            end_date=end_date,
+            num_trades=len(trimmed),
+        )
+        avg_holding = (
+            float(np.mean([t.holding_days for t in trimmed])) if trimmed else 0.0
+        )
+        metrics = metrics.model_copy(update={"avg_holding_days": avg_holding})
+        method = "portfolio_daily_pnl"
+    else:
+        metrics = _metrics_from_trades(trimmed, initial_capital_inr, start_date, end_date)
+        method = "trade_list_fallback"
 
     passed = (
         metrics.num_trades > 0
         and metrics.sharpe >= float(min_trimmed_sharpe)
         and metrics.total_return > 0.0
     )
-    removed_pnl = float(sum(t.net_pnl for t in removed))
     details = {
+        "method": method,
         "trim_pct": float(trim_pct),
         "n_trades": int(n_trades),
         "n_trimmed": int(k),
+        "removed_trades": int(k),
+        "removed_pnl_inr": removed_pnl,
         "removed_net_pnl": removed_pnl,
+        "removed_pnl_share": (removed_pnl / total_pnl) if total_pnl > 0.0 else None,
         "trimmed_sharpe": float(metrics.sharpe),
+        "trimmed_cagr": float(metrics.cagr),
         "trimmed_total_return": float(metrics.total_return),
         "min_trimmed_sharpe": float(min_trimmed_sharpe),
     }
@@ -785,6 +880,8 @@ def run_verification_suite(
         end_date,
         trim_pct=gates_cfg.trim_top_pct,
         min_trimmed_sharpe=gates_cfg.min_trimmed_sharpe,
+        daily_dates=daily_dates,
+        daily_returns=daily_returns,
     )
 
     delay_metrics, delay_gate = execution_delay_test(

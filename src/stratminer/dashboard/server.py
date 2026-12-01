@@ -198,6 +198,16 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                     )
                 )
                 return
+            if path == "/api/feedback":
+                limit = _int_param(query, "limit", 50, low=1, high=500)
+                self._send_json(
+                    provider.get_feedback(
+                        island=_first_param(query, "island"),
+                        agent=_first_param(query, "agent"),
+                        limit=limit,
+                    )
+                )
+                return
             if path.startswith("/api/trial/"):
                 trial_id = path[len("/api/trial/") :].strip("/")
                 if not trial_id:
