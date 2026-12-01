@@ -110,6 +110,19 @@ _UDIFF_HEADER_MAP: dict[str, str] = {
     "FinInstrmTp": "instrument_type",
 }
 
+_LEGACY_HEADER_MAP: dict[str, str] = {
+    **_SEC_HEADER_MAP,
+    "TIMESTAMP": "trade_date",
+    "ISIN": "isin",
+    "OPEN": "open",
+    "HIGH": "high",
+    "LOW": "low",
+    "CLOSE": "close",
+    "PREVCLOSE": "prev_close",
+    "TOTTRDQTY": "volume",
+    "TOTTRDVAL": "turnover_value",
+}
+
 _SEC_RE = re.compile(r"sec_bhavdata_full_(\d{8})\.csv$")
 _UDIFF_RE = re.compile(r"BhavCopy_NSE_CM_0_0_0_(\d{8})_F_0000\.csv\.zip$")
 _LEGACY_RE = re.compile(r"cm(\d{2})([A-Za-z]{3})(\d{4})bhav\.csv\.zip$")
@@ -141,6 +154,10 @@ def _read_csv_strings(payload: bytes) -> pl.DataFrame:
     """Read a CSV payload as all-UTF8 and strip whitespace everywhere."""
     if not payload.strip():
         return pl.DataFrame()
+    # Real NSE archives occasionally upload an .xlsx/zip mislabelled as .csv
+    # (e.g. sec_bhavdata_full_08082022.csv starts with PK\x03\x04).
+    if payload.startswith((b"PK\x03\x04", b"\x1f\x8b")):
+        return pl.DataFrame()
     try:
         frame = pl.read_csv(
             io.BytesIO(payload),
@@ -148,7 +165,7 @@ def _read_csv_strings(payload: bytes) -> pl.DataFrame:
             truncate_ragged_lines=True,
             encoding="utf8-lossy",
         )
-    except pl.exceptions.NoDataError:
+    except (pl.exceptions.NoDataError, pl.exceptions.ComputeError):
         return pl.DataFrame()
     frame.columns = [str(column).lstrip("\ufeff").strip() for column in frame.columns]
     string_columns = [name for name in frame.columns if frame.schema[name] == pl.Utf8]
@@ -316,22 +333,32 @@ def parse_udiff_cm_zip(path: str | Path) -> pl.DataFrame:
 
 
 def parse_legacy_cm_zip(path: str | Path) -> pl.DataFrame:
-    """Parse a pre-UDiFF historical bhavcopy zip.
+    """Parse a pre-UDiFF historical bhavcopy zip (``cmDDMONYYYYbhav.csv.zip``).
 
-    Legacy archives have no ISIN column; ``isin`` is null here and recovered
-    from the symbol -> ISIN map built across UDiFF days.
+    Real NSE legacy zips carry ``TIMESTAMP``, ``PREVCLOSE``, ``TOTTRDQTY``,
+    ``TOTTRDVAL`` (in INR), and ``ISIN``. Also accepts ``sec_bhavdata_full``
+    header variants for backwards compatibility with synthetic fixtures.
     """
     frame = _read_csv_strings(_read_zip_csv(path))
     if frame.is_empty():
         return pl.DataFrame(schema=_raw_schema())
-    frame = _rename_columns(frame, _SEC_HEADER_MAP)
+    frame = _rename_columns(frame, _LEGACY_HEADER_MAP)
     for required in ("symbol", "series", "trade_date"):
         if required not in frame.columns:
             raise ValueError(f"{path}: missing required column {required!r}")
+    turnover_expr = (
+        _single_output(frame, "turnover_lacs", pl.Float64, numeric=True)
+        if "turnover_lacs" in frame.columns
+        else (
+            (_numeric("turnover_value") / 1e5).alias("turnover_lacs")
+            if "turnover_value" in frame.columns
+            else pl.lit(None, dtype=pl.Float64).alias("turnover_lacs")
+        )
+    )
     out = frame.select(
         [
             _date_expr("trade_date").alias("trade_date"),
-            pl.lit(None, dtype=pl.Utf8).alias("isin"),
+            _single_output(frame, "isin", pl.Utf8),
             _single_output(frame, "symbol", pl.Utf8),
             _single_output(frame, "series", pl.Utf8),
             _single_output(frame, "open", pl.Float64, numeric=True),
@@ -340,7 +367,7 @@ def parse_legacy_cm_zip(path: str | Path) -> pl.DataFrame:
             _single_output(frame, "close", pl.Float64, numeric=True),
             _single_output(frame, "prev_close", pl.Float64, numeric=True),
             _single_output(frame, "volume", pl.Float64, numeric=True),
-            _single_output(frame, "turnover_lacs", pl.Float64, numeric=True),
+            turnover_expr,
             _single_output(frame, "deliv_qty", pl.Float64, numeric=True),
             _single_output(frame, "deliv_per", pl.Float64, numeric=True),
         ]
