@@ -7,6 +7,7 @@ __pycache__/
 /registry/
 /reports/
 .env
+.kite_token_cache.json
 *.egg-info/
 dist/
 build/

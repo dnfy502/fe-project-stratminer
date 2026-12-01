@@ -9,10 +9,11 @@ sandbox) happen lazily so ``stratminer --help`` stays instant.
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
 import sys
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,11 +26,24 @@ from .config import (
     get_data_dirs,
     get_project_root,
     load_costs_config,
+    load_dotenv_if_present,
     load_experiment_config,
 )
-from .types import ExperimentConfig, StrategySpec, VerificationReport
+from .types import EQUITY_PANEL_COLUMNS, ExperimentConfig, StrategySpec, VerificationReport
 
-COMMANDS = ("status", "ingest", "etl", "mine", "verify", "holdout")
+COMMANDS = (
+    "status",
+    "ingest",
+    "etl",
+    "mine",
+    "verify",
+    "holdout",
+    "history",
+    "inspect",
+    "scaffold-candidate",
+    "kite-test",
+    "kite-backfill",
+)
 
 console = Console()
 
@@ -348,13 +362,22 @@ def _cmd_mine(args: argparse.Namespace) -> int:
     try:
         if args.candidate:
             candidate = Path(args.candidate)
+            try:
+                params = json.loads(args.params or "{}")
+            except ValueError as exc:
+                console.print(f"[red]--params must be valid JSON:[/red] {exc}")
+                return 1
+            if not isinstance(params, dict):
+                console.print("[red]--params must be a JSON object[/red]")
+                return 1
             spec = StrategySpec(
-                name=candidate.stem or "custom_candidate",
-                family="custom",
-                params={},
-                rebalance_freq="W",
-                top_n=15,
-                min_holding_days=5,
+                name=args.name or candidate.stem or "custom_candidate",
+                family=args.family or "custom",
+                params=params,
+                rebalance_freq=args.rebalance,
+                top_n=args.top_n,
+                weighting=args.weighting,
+                min_holding_days=args.min_holding_days,
             )
             result = run_custom_candidate_file(
                 candidate,
@@ -364,6 +387,8 @@ def _cmd_mine(args: argparse.Namespace) -> int:
                 costs,
                 registry,
                 use_sandbox=not args.no_sandbox,
+                hypothesis=args.hypothesis or "",
+                reports_dir=dirs["reports"],
             )
             summary = MiningSummary(
                 experiment_id=experiment.experiment_id,
@@ -476,6 +501,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             top_k=args.top_k,
             benchmark_dates=benchmark_dates,
             benchmark_closes=benchmark_closes,
+            use_sandbox_for_custom=not args.no_sandbox,
+            reports_dir=dirs["reports"],
         )
     finally:
         registry.close()
@@ -541,6 +568,8 @@ def _cmd_holdout(args: argparse.Namespace) -> int:
                 trial_ids=trial_ids,
                 freeze_now=args.freeze,
                 cost_profile=args.cost_profile,
+                use_sandbox_for_custom=not args.no_sandbox,
+                reports_dir=dirs["reports"],
             )
         except HoldoutAccessError as exc:
             console.print(f"[red]{exc}[/red]")
@@ -581,6 +610,474 @@ def _cmd_holdout(args: argparse.Namespace) -> int:
         )
     console.print(table)
     console.print(f"Report bundle: [cyan]{bundle}[/cyan]")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# history / inspect / scaffold-candidate / kite tools
+# ---------------------------------------------------------------------------
+
+
+def _emit_json(payload: Any) -> None:
+    sys.stdout.write(json.dumps(payload, indent=2, default=str) + "\n")
+
+
+def _cmd_history(args: argparse.Namespace) -> int:
+    from .mining import get_research_history
+    from .registry import TrialRegistry
+
+    dirs = get_data_dirs()
+    try:
+        experiment = load_experiment_config(_resolve_config(args.config))
+    except (FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]experiment config error:[/red] {exc}")
+        return 1
+
+    registry = TrialRegistry(dirs["registry"])
+    try:
+        payload = get_research_history(
+            experiment.experiment_id,
+            registry,
+            reports_dir=dirs["reports"],
+            top=args.top,
+        )
+    finally:
+        registry.close()
+
+    if args.json:
+        _emit_json(payload)
+        return 0
+
+    console.rule(f"Research history — {payload['experiment_id']}")
+    info = Table(title="Search budget & statistics", show_header=False)
+    info.add_column("Item")
+    info.add_column("Value")
+    info.add_row("Frozen", "yes" if payload["frozen"] else "no")
+    info.add_row("Trial budget used", str(payload["trial_budget_used"]))
+    info.add_row("Tier 1 trials", str(payload["n_tier1_trials"]))
+    info.add_row("N_eff", _fmt_num(payload["n_eff"]))
+    info.add_row("PBO", _fmt_num(payload["pbo"], 3))
+    info.add_row(
+        "Verified (pass/total)",
+        f"{payload['n_verified_passed']}/{payload['n_verified']}",
+    )
+    info.add_row("Holdout runs", str(payload["n_holdout_runs"]))
+    console.print(info)
+
+    table = Table(title=f"Leaderboard (top {len(payload['leaderboard'])})")
+    for column in (
+        "#",
+        "Trial",
+        "Strategy",
+        "Family",
+        "Sharpe",
+        "CAGR",
+        "MaxDD",
+        "DSR",
+        "Verified",
+        "Hypothesis",
+    ):
+        table.add_column(column)
+    for entry in payload["leaderboard"]:
+        verification = entry.get("verification") or {}
+        table.add_row(
+            str(entry["rank"]),
+            entry["trial_id"],
+            entry.get("strategy_name", ""),
+            entry.get("family", ""),
+            _fmt_num(entry.get("sharpe")),
+            _fmt_pct(entry.get("cagr")),
+            _fmt_pct(entry.get("max_drawdown")),
+            _fmt_num(verification.get("dsr"), 3),
+            "PASS" if verification.get("overall_passed") else "-",
+            (entry.get("hypothesis") or "")[:60],
+        )
+    console.print(table)
+
+    if payload["recent_hypotheses"]:
+        hyp = Table(title="Recent hypotheses")
+        hyp.add_column("Trial")
+        hyp.add_column("Hypothesis")
+        for entry in payload["recent_hypotheses"]:
+            hyp.add_row(entry["trial_id"], entry.get("hypothesis", ""))
+        console.print(hyp)
+
+    if payload["recent_research_log"]:
+        console.print(
+            f"Research log: [cyan]{len(payload['recent_research_log'])}[/cyan] "
+            f"recent entries under {dirs['reports'] / experiment.experiment_id}"
+        )
+    return 0
+
+
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    from .mining import inspect_trial
+    from .registry import TrialRegistry
+
+    dirs = get_data_dirs()
+    try:
+        experiment = load_experiment_config(_resolve_config(args.config))
+    except (FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]experiment config error:[/red] {exc}")
+        return 1
+
+    registry = TrialRegistry(dirs["registry"])
+    try:
+        payload = inspect_trial(experiment.experiment_id, args.trial_id, registry)
+    finally:
+        registry.close()
+
+    if args.json:
+        _emit_json(payload)
+        return 0
+    if not payload.get("found"):
+        console.print(f"[red]{payload.get('error', 'trial not found')}[/red]")
+        return 1
+
+    trial = payload["trial"]
+    console.rule(f"Trial inspect — {payload['trial_id']}")
+    spec = Table(title="Strategy", show_header=False)
+    spec.add_column("Field")
+    spec.add_column("Value")
+    for key in (
+        "strategy_name",
+        "family",
+        "tier",
+        "cost_profile",
+        "fill_mode",
+        "start_date",
+        "end_date",
+        "created_at",
+    ):
+        spec.add_row(key, str(trial.get(key)))
+    spec.add_row("params", json.dumps((payload.get("strategy") or {}).get("params", {})))
+    console.print(spec)
+
+    candidate = payload["candidate"]
+    if candidate.get("path"):
+        cand = Table(title="Candidate snapshot", show_header=False)
+        cand.add_column("Field")
+        cand.add_column("Value")
+        cand.add_row("path", str(candidate.get("path")))
+        cand.add_row("exists", "yes" if candidate.get("exists") else "no")
+        cand.add_row("source", str(candidate.get("source_name")))
+        cand.add_row("sha256", str(candidate.get("sha256")))
+        cand.add_row("hypothesis", str(candidate.get("hypothesis") or ""))
+        console.print(cand)
+
+    metrics = payload["tier1_metrics"]
+    tier1 = Table(title="Tier 1 metrics", show_header=False)
+    tier1.add_column("Metric")
+    tier1.add_column("Value")
+    for key in (
+        "sharpe",
+        "cagr",
+        "max_drawdown",
+        "annual_turnover",
+        "num_trades",
+        "win_rate",
+        "profit_factor",
+    ):
+        tier1.add_row(key, _fmt_num(metrics.get(key), 4))
+    console.print(tier1)
+
+    verification = payload.get("verification")
+    if verification is None:
+        console.print("[yellow]No Tier 2 verification logged for this trial.[/yellow]")
+        return 0
+
+    summary = Table(title="Tier 2 verdict", show_header=False)
+    summary.add_column("Metric")
+    summary.add_column("Value")
+    summary.add_row("Overall", "PASS" if verification["overall_passed"] else "FAIL")
+    summary.add_row("DSR", _fmt_num(verification.get("dsr"), 3))
+    summary.add_row("N_eff", _fmt_num(verification.get("n_eff")))
+    summary.add_row("PBO", _fmt_num(verification.get("pbo"), 3))
+    summary.add_row("Causality", "PASS" if verification["causality_passed"] else "FAIL")
+    summary.add_row(
+        "Gates",
+        f"{verification['gates_passed']}/{verification['gate_count']}",
+    )
+    console.print(summary)
+
+    costs = verification.get("cost_regime_metrics") or {}
+    if costs:
+        cost_table = Table(title="Cost sensitivity")
+        for column in ("Profile", "CAGR", "Sharpe", "MaxDD", "Turnover"):
+            cost_table.add_column(column)
+        for profile, values in costs.items():
+            cost_table.add_row(
+                profile,
+                _fmt_pct(values.get("cagr")),
+                _fmt_num(values.get("sharpe")),
+                _fmt_pct(values.get("max_drawdown")),
+                _fmt_num(values.get("annual_turnover")),
+            )
+        console.print(cost_table)
+
+    trimmed = verification.get("trimmed_metrics")
+    if trimmed:
+        console.print(
+            "Top-5% trimmed: "
+            f"CAGR {_fmt_pct(trimmed.get('cagr'))} | "
+            f"Sharpe {_fmt_num(trimmed.get('sharpe'))} | "
+            f"PF {_fmt_num(trimmed.get('profit_factor'))}"
+        )
+
+    delays = verification.get("delay_metrics") or {}
+    if delays:
+        delay_table = Table(title="Execution delay")
+        delay_table.add_column("Fill mode")
+        delay_table.add_column("CAGR")
+        delay_table.add_column("Sharpe")
+        delay_table.add_column("MaxDD")
+        for mode, values in delays.items():
+            delay_table.add_row(
+                mode,
+                _fmt_pct(values.get("cagr")),
+                _fmt_num(values.get("sharpe")),
+                _fmt_pct(values.get("max_drawdown")),
+            )
+        console.print(delay_table)
+
+    regimes = verification.get("regime_breakdown") or {}
+    year_stats = regimes.get("years") or {}
+    market_stats = regimes.get("regimes") or {}
+    if year_stats or market_stats:
+        regime_table = Table(title="Regime breakdown")
+        for column in ("Bucket", "CAGR", "Sharpe", "MaxDD", "Days"):
+            regime_table.add_column(column)
+        for year in sorted(year_stats):
+            stats = year_stats[year]
+            regime_table.add_row(
+                str(year),
+                _fmt_pct(stats.get("cagr")),
+                _fmt_num(stats.get("sharpe")),
+                _fmt_pct(stats.get("max_drawdown")),
+                str(int(stats.get("n_days", 0) or 0)),
+            )
+        for label in ("bull", "bear_sideways"):
+            stats = market_stats.get(label)
+            if not stats:
+                continue
+            regime_table.add_row(
+                label,
+                _fmt_pct(stats.get("cagr")),
+                _fmt_num(stats.get("sharpe")),
+                _fmt_pct(stats.get("max_drawdown")),
+                str(int(stats.get("n_days", 0) or 0)),
+            )
+        console.print(regime_table)
+
+    gates = Table(title="Gate diagnostics")
+    for column in ("Gate", "Status", "Summary"):
+        gates.add_column(column)
+    for status in ("PASS", "WARN", "FAIL"):
+        for gate in payload["gate_diagnostics"].get(status, []):
+            gates.add_row(
+                str(gate.get("name")),
+                "[green]PASS[/green]"
+                if status == "PASS"
+                else ("[yellow]WARN[/yellow]" if status == "WARN" else "[red]FAIL[/red]"),
+                str(gate.get("summary", "")),
+            )
+    console.print(gates)
+    return 0
+
+
+def _scaffold_source(name: str) -> str:
+    columns = tuple(EQUITY_PANEL_COLUMNS)
+    columns_doc = "\n".join(f"    - {column}" for column in columns)
+    columns_tuple = "(\n" + "".join(f'    "{column}",\n' for column in columns) + ")"
+    return f'''"""Starter stratminer candidate: {name}.
+
+Contract
+--------
+`generate_signals(panel, params) -> polars.DataFrame`
+
+* Return exactly three columns: `trade_date`, `isin`, `signal` (Float64).
+* `null` (or a non-positive value) means "no opinion" for that name/day.
+* Use only backward-looking operations: `shift(k).over("isin")` with k >= 1,
+  `rolling_*` windows, and cross-sectional `over("trade_date")`.
+* Never index by absolute row position, read files, or touch the network.
+
+Input panel columns ({len(columns)}):
+{columns_doc}
+"""
+
+import polars as pl
+
+EQUITY_PANEL_COLUMNS = {columns_tuple}
+
+
+def generate_signals(panel, params):
+    lookback = int(params.get("lookback", 20))
+    min_history = int(params.get("min_history", lookback))
+
+    frame = panel.sort(["isin", "trade_date"])
+    close = pl.col("adj_close")
+    momentum = close / close.shift(lookback).over("isin") - 1.0
+
+    # Backward-looking bar count: rank within each ISIN by date.
+    history = pl.col("trade_date").rank("dense").over("isin")
+    tradable = pl.col("tradable_mask").cast(pl.Boolean, strict=False).fill_null(False)
+    gate = (
+        momentum.is_finite()
+        & (momentum > 0.0)
+        & (history > min_history)
+        & tradable
+    )
+
+    return frame.select(
+        pl.col("trade_date"),
+        pl.col("isin"),
+        pl.when(gate).then(momentum).otherwise(None).cast(pl.Float64).alias("signal"),
+    )
+'''
+
+
+def _cmd_scaffold_candidate(args: argparse.Namespace) -> int:
+    from .sandbox import validate_strategy_source
+
+    out = Path(args.out)
+    name = args.name or out.stem or "my_strategy"
+    source = _scaffold_source(name)
+    validation = validate_strategy_source(source)
+    if not validation.ok:
+        console.print(f"[red]internal scaffold error:[/red] {validation.violations}")
+        return 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(source, encoding="utf-8")
+    console.print(f"Wrote candidate scaffold: [cyan]{out}[/cyan]")
+    console.print(
+        f"Next: `stratminer mine --candidate {out} --hypothesis \"...\"`"
+    )
+    return 0
+
+
+def _kite_error_text(exc: BaseException) -> str:
+    """Return a secret-free error label.
+
+    Only our own ``RuntimeError``/``ImportError`` messages are shown verbatim;
+    third-party exceptions are reduced to their type name so a library cannot
+    accidentally echo a token or request payload.
+    """
+
+    if isinstance(exc, (RuntimeError, ImportError)):
+        return str(exc)
+    return type(exc).__name__
+
+
+def _cmd_kite_test(args: argparse.Namespace) -> int:
+    from .ingest import (
+        fetch_instrument_history,
+        fetch_nse_instrument_tokens,
+        get_kite_client,
+    )
+
+    console.rule("stratminer kite-test")
+    cache_path = get_project_root() / ".kite_token_cache.json"
+    try:
+        kite = get_kite_client(cache_path=cache_path)
+    except Exception as exc:  # noqa: BLE001 - surface a clean, secret-free message
+        console.print(f"[red]Kite authentication failed:[/red] {_kite_error_text(exc)}")
+        return 1
+
+    try:
+        tokens = fetch_nse_instrument_tokens(kite, ["RELIANCE"])
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[red]Instrument lookup failed:[/red] {_kite_error_text(exc)}")
+        return 1
+    token = tokens.get("RELIANCE")
+    if token is None:
+        console.print("[red]NSE:RELIANCE was not found in the instrument master.[/red]")
+        return 1
+
+    end = date.today()
+    start = end - timedelta(days=10)
+    try:
+        frame = fetch_instrument_history(kite, token, start, end, interval="day")
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[red]History fetch failed:[/red] {_kite_error_text(exc)}")
+        return 1
+
+    rows = frame.height
+    if rows:
+        latest = frame.sort("date").tail(1).row(0, named=True)
+        latest_date = latest.get("date")
+        latest_close = latest.get("close")
+    else:
+        latest_date = None
+        latest_close = None
+
+    table = Table(title="Kite connectivity", show_header=False)
+    table.add_column("Item")
+    table.add_column("Value")
+    table.add_row("Status", "OK" if rows else "EMPTY")
+    table.add_row("Daily candle rows", str(rows))
+    table.add_row("Latest date", str(latest_date))
+    table.add_row("Latest close", _fmt_num(latest_close, 2))
+    console.print(table)
+    return 0 if rows else 1
+
+
+def _cmd_kite_backfill(args: argparse.Namespace) -> int:
+    from .ingest import (
+        download_equity_backfill,
+        fetch_nse_instrument_tokens,
+        get_kite_client,
+    )
+
+    start = _parse_date(args.start, "--start")
+    end = _parse_date(args.end, "--end")
+    symbols = [part.strip().upper() for part in str(args.symbols).split(",") if part.strip()]
+    if not symbols:
+        console.print("[red]--symbols must list at least one NSE tradingsymbol[/red]")
+        return 1
+
+    dirs = get_data_dirs()
+    cache_path = get_project_root() / ".kite_token_cache.json"
+    try:
+        kite = get_kite_client(cache_path=cache_path)
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[red]Kite authentication failed:[/red] {_kite_error_text(exc)}")
+        return 1
+
+    try:
+        tokens = fetch_nse_instrument_tokens(kite, symbols)
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[red]Instrument lookup failed:[/red] {_kite_error_text(exc)}")
+        return 1
+    if not tokens:
+        console.print("[red]None of the requested symbols exist in NSE instruments.[/red]")
+        return 1
+
+    out_dir = Path(args.out_dir) if args.out_dir else dirs["raw"] / "kite"
+    try:
+        written = download_equity_backfill(
+            tokens,
+            start,
+            end,
+            out_dir,
+            interval=args.interval,
+            kite_client=kite,
+        )
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[red]Kite backfill failed:[/red] {_kite_error_text(exc)}")
+        return 1
+
+    table = Table(title="Kite backfill")
+    table.add_column("Symbol")
+    table.add_column("Status")
+    table.add_column("File")
+    for symbol in symbols:
+        if symbol in written:
+            table.add_row(symbol, "written", str(written[symbol]))
+        elif symbol in tokens:
+            table.add_row(symbol, "no rows", "-")
+        else:
+            table.add_row(symbol, "unknown symbol", "-")
+    console.print(table)
     return 0
 
 
@@ -665,6 +1162,46 @@ def build_parser() -> argparse.ArgumentParser:
     mine.add_argument("--max-trials", type=int, default=50, help="trial budget (default: 50)")
     mine.add_argument("--seed", type=int, default=42, help="sampling seed (default: 42)")
     mine.add_argument("--candidate", help="run a custom candidate .py file instead of the grid")
+    mine.add_argument("--name", help="strategy name for a custom candidate (default: file stem)")
+    mine.add_argument(
+        "--family",
+        default="custom",
+        help="strategy family label for a custom candidate (default: custom)",
+    )
+    mine.add_argument(
+        "--rebalance",
+        choices=("D", "W", "2W", "M"),
+        default="W",
+        help="rebalance frequency for a custom candidate (default: W)",
+    )
+    mine.add_argument(
+        "--top-n",
+        type=int,
+        default=15,
+        help="portfolio size for a custom candidate (default: 15)",
+    )
+    mine.add_argument(
+        "--weighting",
+        choices=("equal", "signal", "inv_vol"),
+        default="equal",
+        help="position weighting for a custom candidate (default: equal)",
+    )
+    mine.add_argument(
+        "--min-holding-days",
+        type=int,
+        default=5,
+        help="minimum holding period for a custom candidate (default: 5)",
+    )
+    mine.add_argument(
+        "--params",
+        default="{}",
+        help="JSON object of candidate parameters (default: {})",
+    )
+    mine.add_argument(
+        "--hypothesis",
+        default="",
+        help="economic rationale recorded with the trial",
+    )
     mine.add_argument(
         "--no-sandbox",
         action="store_true",
@@ -680,6 +1217,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         help="explicit trial id to verify (repeatable)",
+    )
+    verify.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="re-run custom candidates via direct import instead of bwrap",
     )
     verify.set_defaults(func=_cmd_verify)
 
@@ -701,12 +1243,60 @@ def build_parser() -> argparse.ArgumentParser:
         default="base",
         help="cost profile used for the holdout run (default: base)",
     )
+    holdout.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="re-run custom candidates via direct import instead of bwrap",
+    )
     holdout.set_defaults(func=_cmd_holdout)
+
+    history = subparsers.add_parser(
+        "history", help="experiment leaderboard, budget, N_eff/PBO and hypotheses"
+    )
+    history.add_argument("--config", help="experiment config path")
+    history.add_argument("--top", type=int, default=15, help="leaderboard size (default: 15)")
+    history.add_argument("--json", action="store_true", help="emit raw JSON")
+    history.set_defaults(func=_cmd_history)
+
+    inspect = subparsers.add_parser(
+        "inspect", help="full diagnostics for one logged trial"
+    )
+    inspect.add_argument("--trial-id", required=True, help="logged trial id")
+    inspect.add_argument("--config", help="experiment config path")
+    inspect.add_argument("--json", action="store_true", help="emit raw JSON")
+    inspect.set_defaults(func=_cmd_inspect)
+
+    scaffold = subparsers.add_parser(
+        "scaffold-candidate", help="write a causal starter .py candidate"
+    )
+    scaffold.add_argument("--out", required=True, help="output .py path")
+    scaffold.add_argument("--name", help="strategy name placed in the scaffold")
+    scaffold.set_defaults(func=_cmd_scaffold_candidate)
+
+    kite_test = subparsers.add_parser(
+        "kite-test", help="authenticate with Kite and fetch 10 days of NSE:RELIANCE"
+    )
+    kite_test.set_defaults(func=_cmd_kite_test)
+
+    kite_backfill = subparsers.add_parser(
+        "kite-backfill", help="download Zerodha historical daily candles per symbol"
+    )
+    kite_backfill.add_argument("--start", required=True, help="first date (YYYY-MM-DD)")
+    kite_backfill.add_argument("--end", required=True, help="last date (YYYY-MM-DD)")
+    kite_backfill.add_argument(
+        "--symbols", required=True, help="comma-separated NSE tradingsymbols"
+    )
+    kite_backfill.add_argument(
+        "--interval", default="day", help="Kite interval (default: day)"
+    )
+    kite_backfill.add_argument("--out-dir", help="override the output directory")
+    kite_backfill.set_defaults(func=_cmd_kite_backfill)
 
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    load_dotenv_if_present()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "command", None):

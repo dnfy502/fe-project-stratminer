@@ -6,6 +6,7 @@ mistyped experiment key fails loudly here rather than silently mid-backtest.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import yaml
@@ -15,10 +16,58 @@ from .types import CostsConfig, ExperimentConfig
 COSTS_FILENAME = "india_costs_2026.yaml"
 EXPERIMENT_FILENAME = "experiment_01.yaml"
 
+DOTENV_FILENAME = ".env"
+
 
 def get_project_root() -> Path:
     """Return the repository root (the parent of `src/`)."""
     return Path(__file__).resolve().parents[2]
+
+
+def _strip_optional_quotes(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        return value[1:-1]
+    return value
+
+
+def load_dotenv_if_present(root: Path | None = None) -> bool:
+    """Load simple ``KEY=VALUE`` pairs from ``(root or project_root) / '.env'``.
+
+    The loader is intentionally minimal and safe:
+
+    * blank lines and ``#`` comments are ignored;
+    * one pair of surrounding single or double quotes is stripped;
+    * values are applied with :func:`os.environ.setdefault`, so a real
+      environment variable always wins over the file;
+    * values are never logged or echoed.
+
+    Returns ``True`` when a file was found and parsed (even if it was empty),
+    ``False`` when no ``.env`` exists.
+    """
+
+    base = root if root is not None else get_project_root()
+    path = Path(base) / DOTENV_FILENAME
+    if not path.is_file():
+        return False
+
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        key, separator, value = line.partition("=")
+        key = key.strip()
+        if not separator or not key:
+            continue
+        value = _strip_optional_quotes(value.strip())
+        os.environ.setdefault(key, value)
+    return True
 
 
 def get_data_dirs(root: Path | None = None) -> dict[str, Path]:
@@ -64,8 +113,10 @@ def load_experiment_config(path: str | Path | None = None) -> ExperimentConfig:
 
 
 __all__ = [
+    "DOTENV_FILENAME",
     "get_project_root",
     "get_data_dirs",
     "load_costs_config",
+    "load_dotenv_if_present",
     "load_experiment_config",
 ]

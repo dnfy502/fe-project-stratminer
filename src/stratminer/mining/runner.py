@@ -16,12 +16,15 @@ Its job is to make the honest path the easy path:
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
+import re
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -38,7 +41,12 @@ from ..backtest import (
 from ..registry import HoldoutAccessError, RegistryFrozenError, TrialRegistry
 from ..sandbox import SandboxViolationError, run_strategy_in_sandbox, validate_strategy_source
 from ..stats import cscv_pbo, deflated_sharpe_ratio, onc_effective_trials
-from ..strategies import generate_candidate_grid, get_param_neighbors, get_signal_fn
+from ..strategies import (
+    STRATEGY_REGISTRY,
+    generate_candidate_grid,
+    get_param_neighbors,
+    get_signal_fn,
+)
 from ..types import (
     BacktestResult,
     CostProfileName,
@@ -52,6 +60,9 @@ from ..verify import run_verification_suite
 
 __all__ = [
     "MiningSummary",
+    "get_research_history",
+    "inspect_trial",
+    "make_custom_signal_fn",
     "run_mining_sweep",
     "run_custom_candidate_file",
     "verify_top_candidates",
@@ -113,15 +124,137 @@ def _resolve_signal_fn(
     trial_id: str,
     spec: StrategySpec,
     custom_signal_fns: dict[str, SignalFn] | None,
+    *,
+    trial: dict[str, Any] | None = None,
+    use_sandbox_for_custom: bool = True,
 ) -> SignalFn:
-    """Resolve a signal function, preferring caller-supplied custom functions."""
+    """Resolve a signal function for a logged trial.
+
+    Precedence: an explicit caller-supplied function, then the snapshotted
+    ``candidate_path`` stored in the trial metadata (run through the sandbox by
+    default), then the built-in family library. This is what lets an agent mine
+    a raw ``.py`` candidate and later verify/holdout it without re-supplying the
+    function in memory.
+    """
 
     if custom_signal_fns:
         for key in (trial_id, spec.family, spec.name):
             fn = custom_signal_fns.get(key)
             if fn is not None:
                 return fn
-    return get_signal_fn(spec.family)
+
+    if trial is not None:
+        metadata = trial.get("metadata") or {}
+        candidate = metadata.get("candidate_path")
+        if candidate:
+            candidate_path = Path(str(candidate))
+            if candidate_path.is_file():
+                return make_custom_signal_fn(
+                    candidate_path, use_sandbox=use_sandbox_for_custom
+                )
+
+    try:
+        return get_signal_fn(spec.family)
+    except ValueError as exc:
+        raise ValueError(
+            f"no signal function available for trial {trial_id!r} family "
+            f"{spec.family!r}; it is not a built-in family and has no "
+            "snapshotted candidate_path"
+        ) from exc
+
+
+def _relative_param_neighbors(spec: StrategySpec) -> list[dict[str, Any]]:
+    """Perturb numeric custom parameters by +/-20% (never raises KeyError)."""
+
+    current = dict(spec.params)
+    neighbors: list[dict[str, Any]] = []
+    seen: set[tuple[tuple[str, Any], ...]] = {
+        tuple(sorted(current.items(), key=lambda kv: kv[0]))
+    }
+    for key, value in current.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        is_int = isinstance(value, int)
+        for factor in (0.8, 1.2):
+            scaled = float(value) * factor
+            variant = max(1, int(round(scaled))) if is_int else float(scaled)
+            if variant == value:
+                continue
+            candidate = dict(current)
+            candidate[key] = variant
+            marker = tuple(sorted(candidate.items(), key=lambda kv: kv[0]))
+            if marker in seen:
+                continue
+            seen.add(marker)
+            neighbors.append(candidate)
+    return neighbors
+
+
+def _param_neighbors_for(spec: StrategySpec) -> list[dict[str, Any]]:
+    """Parameter neighbours for built-ins, or a clean +/-20% custom grid."""
+
+    if spec.family in STRATEGY_REGISTRY:
+        try:
+            return get_param_neighbors(spec)
+        except (KeyError, ValueError):
+            return []
+    return _relative_param_neighbors(spec)
+
+
+# ---------------------------------------------------------------------------
+# Research log
+# ---------------------------------------------------------------------------
+
+
+def _experiment_log_dir(reports_dir: Path | str, experiment_id: str) -> Path:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(experiment_id)).strip("._") or "experiment"
+    return Path(reports_dir) / cleaned
+
+
+def _append_research_log(
+    reports_dir: Path | str | None,
+    experiment_id: str,
+    entry: dict[str, Any],
+) -> Path | None:
+    """Append one JSON line to ``reports/<experiment_id>/research_log.jsonl``."""
+
+    if reports_dir is None:
+        return None
+    target_dir = _experiment_log_dir(reports_dir, experiment_id)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = target_dir / "research_log.jsonl"
+    payload = {"timestamp": datetime.now(UTC).isoformat(), **entry}
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, default=str, sort_keys=True) + "\n")
+    return path
+
+
+def _read_research_log(
+    reports_dir: Path | str | None, experiment_id: str, *, limit: int = 50
+) -> list[dict[str, Any]]:
+    if reports_dir is None:
+        return []
+    path = _experiment_log_dir(reports_dir, experiment_id) / "research_log.jsonl"
+    if not path.is_file():
+        return []
+    entries: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries[-limit:]
+
+
+def _jsonable(payload: dict[str, Any]) -> dict[str, Any]:
+    """Round-trip through JSON so callers can dump the result unconditionally."""
+
+    return json.loads(json.dumps(payload, default=str))
 
 
 def _import_candidate(candidate_path: Path) -> ModuleType:
@@ -268,6 +401,72 @@ def run_mining_sweep(
 # ---------------------------------------------------------------------------
 
 
+def make_custom_signal_fn(
+    candidate_path: Path,
+    *,
+    use_sandbox: bool = True,
+    timeout_sec: float = 30.0,
+) -> SignalFn:
+    """Build a ``SignalFn`` around an on-disk ``.py`` candidate.
+
+    The source is always statically validated first. With ``use_sandbox=True``
+    (the default) every call writes the supplied panel to a temporary Parquet
+    file and executes the candidate through the real bubblewrap sandbox, which
+    is what lets :func:`stratminer.verify.causality_perturbation_test` and the
+    frozen-holdout path re-run custom strategies safely.
+    """
+
+    candidate = Path(candidate_path)
+    if not candidate.is_file():
+        raise SandboxViolationError([f"candidate not found: {candidate}"])
+    source = candidate.read_text(encoding="utf-8")
+    validation = validate_strategy_source(source)
+    if not validation.ok:
+        raise SandboxViolationError(validation.violations)
+
+    if use_sandbox:
+
+        def sandboxed_signal_fn(panel: pl.DataFrame, params: dict[str, Any]) -> pl.DataFrame:
+            with tempfile.TemporaryDirectory(prefix="stratminer-resignals-") as work:
+                panel_path = Path(work) / "panel.parquet"
+                panel.write_parquet(panel_path)
+                try:
+                    run = run_strategy_in_sandbox(
+                        candidate,
+                        panel_path,
+                        dict(params),
+                        timeout_sec=timeout_sec,
+                    )
+                    return run.signals
+                finally:
+                    panel_path.unlink(missing_ok=True)
+
+        return sandboxed_signal_fn
+
+    module = _import_candidate(candidate)
+
+    def direct_signal_fn(panel: pl.DataFrame, params: dict[str, Any]) -> pl.DataFrame:
+        return module.generate_signals(panel, dict(params))
+
+    return direct_signal_fn
+
+
+def _snapshot_candidate(
+    registry: TrialRegistry,
+    trial_id: str,
+    candidate_path: Path,
+    source: str,
+) -> tuple[Path, str]:
+    """Copy the candidate into ``registry/candidates/{trial_id}.py``."""
+
+    snapshot_dir = registry.registry_dir / "candidates"
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    snapshot = (snapshot_dir / f"{trial_id}.py").resolve()
+    snapshot.write_text(source, encoding="utf-8")
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    return snapshot, digest
+
+
 def run_custom_candidate_file(
     candidate_path: Path,
     train_parquet_path: Path,
@@ -279,8 +478,10 @@ def run_custom_candidate_file(
     use_sandbox: bool = True,
     timeout_sec: float = 30.0,
     fill_mode: FillMode = "next_open",
+    hypothesis: str = "",
+    reports_dir: Path | None = None,
 ) -> BacktestResult:
-    """Run one user-supplied candidate file, then log its Tier 1 result."""
+    """Run one user-supplied candidate file, snapshot it, then log the trial."""
 
     candidate_path = Path(candidate_path)
     train_parquet_path = Path(train_parquet_path)
@@ -289,6 +490,11 @@ def run_custom_candidate_file(
         raise RegistryFrozenError(
             f"experiment {experiment_id!r} is frozen; no trials may be logged after freeze"
         )
+
+    source = candidate_path.read_text(encoding="utf-8")
+    validation = validate_strategy_source(source)
+    if not validation.ok:
+        raise SandboxViolationError(validation.violations)
 
     if use_sandbox:
         run = run_strategy_in_sandbox(
@@ -300,10 +506,6 @@ def run_custom_candidate_file(
         signals = run.signals
         backend = run.backend
     else:
-        source = candidate_path.read_text(encoding="utf-8")
-        validation = validate_strategy_source(source)
-        if not validation.ok:
-            raise SandboxViolationError(validation.violations)
         module = _import_candidate(candidate_path)
         panel = pl.read_parquet(train_parquet_path)
         signals = module.generate_signals(panel, dict(strategy.params))
@@ -319,9 +521,41 @@ def run_custom_candidate_file(
         fill_mode=fill_mode,
         initial_capital_inr=experiment_config.initial_capital_inr,
     )
-    result.metadata["sandbox_backend"] = backend
-    result.metadata["custom_candidate"] = str(candidate_path)
+
+    snapshot, digest = _snapshot_candidate(
+        registry, result.trial_id, candidate_path, source
+    )
+    result.metadata.update(
+        {
+            "sandbox_backend": backend,
+            "custom_candidate": str(candidate_path),
+            "candidate_path": str(snapshot),
+            "candidate_source_name": candidate_path.name,
+            "candidate_sha256": digest,
+            "hypothesis": str(hypothesis or ""),
+        }
+    )
     registry.log_trial(experiment_id, result)
+
+    metrics = result.metrics
+    _append_research_log(
+        reports_dir,
+        experiment_id,
+        {
+            "event": "mine_candidate",
+            "trial_id": result.trial_id,
+            "strategy_name": result.strategy.name,
+            "family": result.strategy.family,
+            "hypothesis": str(hypothesis or ""),
+            "candidate_path": str(snapshot),
+            "candidate_sha256": digest,
+            "sandbox_backend": backend,
+            "sharpe": float(metrics.sharpe),
+            "cagr": float(metrics.cagr),
+            "max_drawdown": float(metrics.max_drawdown),
+            "annual_turnover": float(metrics.annual_turnover),
+        },
+    )
     return result
 
 
@@ -341,8 +575,14 @@ def verify_top_candidates(
     benchmark_dates: list[date] | None = None,
     benchmark_closes: list[float] | None = None,
     custom_signal_fns: dict[str, SignalFn] | None = None,
+    use_sandbox_for_custom: bool = True,
+    reports_dir: Path | None = None,
 ) -> list[VerificationReport]:
-    """Run the exact Tier 2 suite on explicit trials or the top Tier 1 sharpes."""
+    """Run the exact Tier 2 suite on explicit trials or the top Tier 1 sharpes.
+
+    Custom ``.py`` candidates are re-loaded from their registry snapshot and run
+    through the sandbox when no explicit ``custom_signal_fns`` entry is supplied.
+    """
 
     experiment_id = registry.register_experiment(experiment_config)
     tier1 = registry.list_trials(experiment_id, tier="tier1_vectorized")
@@ -367,19 +607,24 @@ def verify_top_candidates(
         experiment_id, tier="tier1_vectorized"
     )
     # The honest search space: DSR/ONC/PBO always see every Tier 1 trial.
+    # CSCV needs at least two strategies, so a single-trial experiment simply
+    # skips the matrix-derived statistics instead of failing the whole verify.
     trial_returns_matrix: np.ndarray | None = matrix
-    if matrix.ndim != 2 or matrix.shape[0] < 2 or matrix.shape[1] < 1:
+    if matrix.ndim != 2 or matrix.shape[0] < 2 or matrix.shape[1] < 2:
         trial_returns_matrix = None
 
     reports: list[VerificationReport] = []
     for trial in selected:
         spec = _trial_spec(trial)
-        signal_fn = _resolve_signal_fn(trial["trial_id"], spec, custom_signal_fns)
+        signal_fn = _resolve_signal_fn(
+            trial["trial_id"],
+            spec,
+            custom_signal_fns,
+            trial=trial,
+            use_sandbox_for_custom=use_sandbox_for_custom,
+        )
 
-        try:
-            neighbors = get_param_neighbors(spec)[:MAX_PARAM_NEIGHBORS]
-        except ValueError:
-            neighbors = []
+        neighbors = _param_neighbors_for(spec)[:MAX_PARAM_NEIGHBORS]
 
         signal_cache: dict[tuple[str, str], pl.DataFrame] = {}
 
@@ -420,6 +665,30 @@ def verify_top_candidates(
             benchmark_closes=benchmark_closes,
         )
         registry.log_verification(experiment_id, report)
+
+        base_metrics = report.cost_regime_metrics.get("base")
+        trimmed_metrics = report.trimmed_metrics
+        failed_gates = [gate.name for gate in report.gates if not gate.passed]
+        _append_research_log(
+            reports_dir,
+            experiment_id,
+            {
+                "event": "verify",
+                "trial_id": report.trial_id,
+                "strategy_name": report.strategy.name,
+                "family": report.strategy.family,
+                "overall_passed": bool(report.overall_passed),
+                "dsr": report.dsr,
+                "n_eff": report.n_eff,
+                "pbo": report.pbo,
+                "causality_passed": bool(report.causality_passed),
+                "base_sharpe": None if base_metrics is None else float(base_metrics.sharpe),
+                "trimmed_sharpe": (
+                    None if trimmed_metrics is None else float(trimmed_metrics.sharpe)
+                ),
+                "failed_gates": failed_gates,
+            },
+        )
         reports.append(report)
 
     return reports
@@ -441,6 +710,8 @@ def evaluate_holdout(
     cost_profile: CostProfileName = "base",
     fill_mode: FillMode = "next_open",
     custom_signal_fns: dict[str, SignalFn] | None = None,
+    use_sandbox_for_custom: bool = True,
+    reports_dir: Path | None = None,
 ) -> list[BacktestResult]:
     """Evaluate verified candidates on the sealed holdout, exactly once each."""
 
@@ -479,7 +750,13 @@ def evaluate_holdout(
         if trial is None:
             raise ValueError(f"unknown Tier 1 trial id for holdout: {trial_id!r}")
         spec = _trial_spec(trial)
-        signal_fn = _resolve_signal_fn(trial_id, spec, custom_signal_fns)
+        signal_fn = _resolve_signal_fn(
+            trial_id,
+            spec,
+            custom_signal_fns,
+            trial=trial,
+            use_sandbox_for_custom=use_sandbox_for_custom,
+        )
         signals = signal_fn(holdout_panel, dict(spec.params))
         result = run_event_backtest(
             holdout_panel,
@@ -492,6 +769,259 @@ def evaluate_holdout(
             trial_id=trial_id,
         )
         registry.record_holdout_run(experiment_id, result)
+        _append_research_log(
+            reports_dir,
+            experiment_id,
+            {
+                "event": "holdout",
+                "trial_id": result.trial_id,
+                "strategy_name": result.strategy.name,
+                "family": result.strategy.family,
+                "cost_profile": result.cost_profile,
+                "fill_mode": result.fill_mode,
+                "sharpe": float(result.metrics.sharpe),
+                "cagr": float(result.metrics.cagr),
+                "max_drawdown": float(result.metrics.max_drawdown),
+            },
+        )
         results.append(result)
 
     return results
+
+
+# ---------------------------------------------------------------------------
+# Agent / CLI introspection
+# ---------------------------------------------------------------------------
+
+
+def _verification_summary(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    if report is None:
+        return None
+    gates = report.get("gates") or []
+    return {
+        "verification_id": report.get("verification_id"),
+        "created_at": report.get("created_at"),
+        "overall_passed": bool(report.get("overall_passed")),
+        "dsr": report.get("dsr"),
+        "n_eff": report.get("n_eff"),
+        "pbo": report.get("pbo"),
+        "causality_passed": bool(report.get("causality_passed")),
+        "failed_gates": [gate.get("name") for gate in gates if not gate.get("passed")],
+        "gates": gates,
+    }
+
+
+def get_research_history(
+    experiment_id: str,
+    registry: TrialRegistry,
+    *,
+    reports_dir: Path | None = None,
+    top: int = 15,
+) -> dict[str, Any]:
+    """JSON-serialisable research leaderboard, budget usage and recent notes.
+
+    Returns a single dict suitable for ``json.dumps``: it never contains NumPy
+    scalars, dates or Polars frames, so an agent or CLI can consume it directly.
+    """
+
+    trials = registry.list_trials(experiment_id)
+    verifications = registry.list_verifications(experiment_id)
+    holdout_runs = registry.list_holdout_runs(experiment_id)
+    try:
+        frozen = registry.is_frozen(experiment_id)
+    except KeyError:
+        frozen = False
+
+    verification_by_trial: dict[str, dict[str, Any]] = {}
+    for entry in verifications:
+        verification_by_trial[entry["trial_id"]] = entry
+
+    matrix_trial_ids, _matrix_dates, matrix = registry.load_return_matrix(
+        experiment_id, tier="tier1_vectorized"
+    )
+    n_eff: float | None = None
+    pbo: float | None = None
+    if matrix.ndim == 2 and matrix.shape[0] >= 16 and matrix.shape[1] >= 2:
+        n_eff = float(onc_effective_trials(matrix).n_eff)
+        pbo = float(cscv_pbo(matrix, n_blocks=_choose_pbo_blocks(matrix.shape[0])).pbo)
+
+    ranked = sorted(trials, key=_sharpe_of, reverse=True)
+    leaderboard: list[dict[str, Any]] = []
+    for rank, trial in enumerate(ranked[: max(int(top), 1)], start=1):
+        metrics = trial.get("metrics") or {}
+        metadata = trial.get("metadata") or {}
+        verification = verification_by_trial.get(trial["trial_id"])
+        leaderboard.append(
+            {
+                "rank": rank,
+                "trial_id": trial["trial_id"],
+                "strategy_name": trial.get("strategy_name"),
+                "family": trial.get("strategy_family"),
+                "tier": trial.get("tier"),
+                "created_at": trial.get("created_at"),
+                "sharpe": _sharpe_of(trial),
+                "cagr": float(metrics.get("cagr", 0.0)),
+                "max_drawdown": float(metrics.get("max_drawdown", 0.0)),
+                "annual_turnover": float(metrics.get("annual_turnover", 0.0)),
+                "num_trades": int(metrics.get("num_trades", 0) or 0),
+                "hypothesis": metadata.get("hypothesis", ""),
+                "candidate_path": metadata.get("candidate_path"),
+                "verification": _verification_summary(verification),
+            }
+        )
+
+    recent_hypotheses = [
+        {
+            "trial_id": trial["trial_id"],
+            "strategy_name": trial.get("strategy_name"),
+            "family": trial.get("strategy_family"),
+            "hypothesis": (trial.get("metadata") or {}).get("hypothesis", ""),
+            "created_at": trial.get("created_at"),
+        }
+        for trial in trials
+        if (trial.get("metadata") or {}).get("hypothesis")
+    ][-10:]
+
+    payload = {
+        "experiment_id": experiment_id,
+        "frozen": frozen,
+        "n_trials": len(trials),
+        "trial_budget_used": len(trials),
+        "n_tier1_trials": len([t for t in trials if t.get("tier") == "tier1_vectorized"]),
+        "n_verified": len(verifications),
+        "n_verified_passed": len(
+            [entry for entry in verifications if entry.get("overall_passed")]
+        ),
+        "n_holdout_runs": len(holdout_runs),
+        "n_eff": n_eff,
+        "pbo": pbo,
+        "return_matrix_columns": int(matrix.shape[1]) if matrix.ndim == 2 else 0,
+        "matrix_trial_ids": list(matrix_trial_ids),
+        "leaderboard": leaderboard,
+        "recent_hypotheses": recent_hypotheses,
+        "holdout_runs": [
+            {
+                "run_id": entry["run_id"],
+                "trial_id": entry["trial_id"],
+                "created_at": entry["created_at"],
+                "metrics": entry["metrics"],
+            }
+            for entry in holdout_runs
+        ],
+        "recent_research_log": _read_research_log(
+            reports_dir, experiment_id, limit=25
+        ),
+    }
+    return _jsonable(payload)
+
+
+def inspect_trial(
+    experiment_id: str,
+    trial_id: str,
+    registry: TrialRegistry,
+) -> dict[str, Any]:
+    """Full JSON-serialisable diagnostic for one logged trial.
+
+    Includes the strategy spec, candidate snapshot metadata, Tier 1 metrics, the
+    latest Tier 2 cost/trim/delay/regime breakdown and every gate's exact
+    PASS/WARN/FAIL status, plus any holdout reads.
+    """
+
+    trials = registry.list_trials(experiment_id)
+    trial = next((entry for entry in trials if entry["trial_id"] == trial_id), None)
+    if trial is None:
+        return _jsonable(
+            {
+                "experiment_id": experiment_id,
+                "trial_id": trial_id,
+                "found": False,
+                "error": "unknown trial id for this experiment",
+            }
+        )
+
+    verifications = [
+        entry
+        for entry in registry.list_verifications(experiment_id)
+        if entry["trial_id"] == trial_id
+    ]
+    latest = verifications[-1] if verifications else None
+    holdout_runs = [
+        entry
+        for entry in registry.list_holdout_runs(experiment_id)
+        if entry["trial_id"] == trial_id
+    ]
+
+    metadata = trial.get("metadata") or {}
+    candidate_path = metadata.get("candidate_path")
+    candidate_info = {
+        "path": candidate_path,
+        "exists": bool(candidate_path) and Path(str(candidate_path)).is_file(),
+        "source_name": metadata.get("candidate_source_name"),
+        "sha256": metadata.get("candidate_sha256"),
+        "hypothesis": metadata.get("hypothesis", ""),
+        "sandbox_backend": metadata.get("sandbox_backend"),
+    }
+
+    verification_block: dict[str, Any] | None = None
+    gate_diagnostics: dict[str, list[dict[str, Any]]] = {"PASS": [], "WARN": [], "FAIL": []}
+    if latest is not None:
+        report = latest.get("report") or {}
+        gates = report.get("gates") or []
+        for gate in gates:
+            status = str(gate.get("status", "FAIL")).upper()
+            gate_diagnostics.setdefault(status, []).append(
+                {
+                    "name": gate.get("name"),
+                    "status": status,
+                    "passed": bool(gate.get("passed")),
+                    "summary": gate.get("summary"),
+                    "details": gate.get("details") or {},
+                }
+            )
+        verification_block = {
+            "verification_id": latest.get("verification_id"),
+            "created_at": latest.get("created_at"),
+            "overall_passed": bool(latest.get("overall_passed")),
+            "dsr": latest.get("dsr"),
+            "n_eff": latest.get("n_eff"),
+            "pbo": latest.get("pbo"),
+            "causality_passed": bool(latest.get("causality_passed")),
+            "cost_regime_metrics": report.get("cost_regime_metrics") or {},
+            "trimmed_metrics": report.get("trimmed_metrics"),
+            "delay_metrics": report.get("delay_metrics") or {},
+            "regime_breakdown": report.get("regime_breakdown") or {},
+            "gates": gates,
+            "gate_count": len(gates),
+            "gates_passed": len([gate for gate in gates if gate.get("passed")]),
+        }
+
+    payload = {
+        "experiment_id": experiment_id,
+        "trial_id": trial_id,
+        "found": True,
+        "trial": {
+            "trial_id": trial["trial_id"],
+            "strategy_name": trial.get("strategy_name"),
+            "family": trial.get("strategy_family"),
+            "tier": trial.get("tier"),
+            "cost_profile": trial.get("cost_profile"),
+            "fill_mode": trial.get("fill_mode"),
+            "start_date": trial.get("start_date"),
+            "end_date": trial.get("end_date"),
+            "created_at": trial.get("created_at"),
+        },
+        "strategy": trial.get("strategy"),
+        "candidate": candidate_info,
+        "tier1_metrics": trial.get("metrics") or {},
+        "verification": verification_block,
+        "gate_diagnostics": gate_diagnostics,
+        "holdout_runs": [
+            {
+                "run_id": entry["run_id"],
+                "created_at": entry["created_at"],
+                "metrics": entry["metrics"],
+            }
+            for entry in holdout_runs
+        ],
+    }
+    return _jsonable(payload)
