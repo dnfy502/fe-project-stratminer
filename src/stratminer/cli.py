@@ -41,6 +41,7 @@ COMMANDS = (
     "history",
     "inspect",
     "scaffold-candidate",
+    "dashboard",
     "kite-test",
     "kite-backfill",
 )
@@ -377,6 +378,7 @@ def _cmd_mine(args: argparse.Namespace) -> int:
                 rebalance_freq=args.rebalance,
                 top_n=args.top_n,
                 weighting=args.weighting,
+                max_weight=args.max_weight,
                 min_holding_days=args.min_holding_days,
             )
             result = run_custom_candidate_file(
@@ -389,6 +391,8 @@ def _cmd_mine(args: argparse.Namespace) -> int:
                 use_sandbox=not args.no_sandbox,
                 hypothesis=args.hypothesis or "",
                 reports_dir=dirs["reports"],
+                island=args.island,
+                agent=args.agent,
             )
             summary = MiningSummary(
                 experiment_id=experiment.experiment_id,
@@ -435,6 +439,22 @@ def _cmd_mine(args: argparse.Namespace) -> int:
         f"elapsed: {summary.elapsed_sec:.2f}s"
     )
     console.print(_mining_table("Top trials", summary.top_trials))
+    if args.candidate:
+        max_corr = result.metadata.get("max_corr_with_existing")
+        most_similar = result.metadata.get("most_similar_trial_id")
+        if max_corr is None:
+            console.print("Max correlation vs existing trials: - (no comparable prior trial)")
+        else:
+            detail = f"{float(max_corr):.3f}"
+            if most_similar:
+                detail += f" (closest: {most_similar})"
+            if bool(result.metadata.get("is_clone_warning")):
+                console.print(
+                    f"[bold yellow]⚠ CLONE WARNING: max correlation vs existing "
+                    f"trials {detail} ≥ 0.85[/bold yellow]"
+                )
+            else:
+                console.print(f"Max correlation vs existing trials: {detail}")
     console.print(f"Report bundle: [cyan]{bundle}[/cyan]")
     return 0
 
@@ -955,6 +975,67 @@ def _cmd_scaffold_candidate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_dashboard(args: argparse.Namespace) -> int:
+    """Launch the read-only research dashboard (loaded lazily)."""
+
+    try:
+        from .dashboard.server import serve_dashboard
+    except Exception as exc:  # noqa: BLE001 - dashboard is an optional surface
+        console.print(f"[red]Dashboard is not available:[/red] {exc}")
+        return 1
+
+    import inspect
+
+    dirs = get_data_dirs()
+    project_root = get_project_root()
+    config_path = _resolve_config(args.config)
+    try:
+        parameters = inspect.signature(serve_dashboard).parameters
+        accepts_kwargs = any(
+            param.kind is inspect.Parameter.VAR_KEYWORD for param in parameters.values()
+        )
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        parameters = {}
+        accepts_kwargs = True
+
+    kwargs: dict[str, Any] = {}
+    for name, value in (("host", args.host), ("port", args.port)):
+        if accepts_kwargs or name in parameters:
+            kwargs[name] = value
+    if accepts_kwargs or "config_path" in parameters:
+        kwargs["config_path"] = config_path
+    elif "config" in parameters:
+        kwargs["config"] = config_path
+    if accepts_kwargs or "registry_dir" in parameters:
+        kwargs["registry_dir"] = dirs["registry"]
+    if accepts_kwargs or "reports_dir" in parameters:
+        kwargs["reports_dir"] = dirs["reports"]
+    if accepts_kwargs or "project_root" in parameters:
+        kwargs["project_root"] = project_root
+    if accepts_kwargs or "experiment_id" in parameters:
+        experiment_id: str | None = None
+        if config_path is not None:
+            try:
+                experiment_id = load_experiment_config(config_path).experiment_id
+            except (FileNotFoundError, ValueError) as exc:
+                console.print(f"[red]experiment config error:[/red] {exc}")
+                return 1
+        kwargs["experiment_id"] = experiment_id
+
+    console.print(
+        f"Starting dashboard on [cyan]http://{args.host}:{args.port}[/cyan] "
+        "(Ctrl+C to stop)"
+    )
+    try:
+        serve_dashboard(**kwargs)
+    except KeyboardInterrupt:
+        console.print("Dashboard stopped.")
+    except TypeError as exc:
+        console.print(f"[red]Dashboard launch failed:[/red] {exc}")
+        return 1
+    return 0
+
+
 def _kite_error_text(exc: BaseException) -> str:
     """Return a secret-free error label.
 
@@ -1182,9 +1263,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mine.add_argument(
         "--weighting",
-        choices=("equal", "signal", "inv_vol"),
+        choices=("equal", "signal", "inv_vol", "direct"),
         default="equal",
-        help="position weighting for a custom candidate (default: equal)",
+        help=(
+            "position weighting for a custom candidate (default: equal); "
+            "'direct' treats the signal as the target weight and may hold cash"
+        ),
+    )
+    mine.add_argument(
+        "--max-weight",
+        type=float,
+        default=0.15,
+        help="hard per-name weight cap for a custom candidate (default: 0.15)",
+    )
+    mine.add_argument(
+        "--island",
+        default="default",
+        help="island label recorded with the trial (default: default)",
+    )
+    mine.add_argument(
+        "--agent",
+        default="agent",
+        help="agent label recorded with the trial (default: agent)",
     )
     mine.add_argument(
         "--min-holding-days",
@@ -1272,6 +1372,14 @@ def build_parser() -> argparse.ArgumentParser:
     scaffold.add_argument("--out", required=True, help="output .py path")
     scaffold.add_argument("--name", help="strategy name placed in the scaffold")
     scaffold.set_defaults(func=_cmd_scaffold_candidate)
+
+    dashboard = subparsers.add_parser(
+        "dashboard", help="launch the read-only research dashboard"
+    )
+    dashboard.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
+    dashboard.add_argument("--port", type=int, default=8765, help="port (default: 8765)")
+    dashboard.add_argument("--config", help="experiment config path")
+    dashboard.set_defaults(func=_cmd_dashboard)
 
     kite_test = subparsers.add_parser(
         "kite-test", help="authenticate with Kite and fetch 10 days of NSE:RELIANCE"

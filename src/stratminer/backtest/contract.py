@@ -173,6 +173,9 @@ def build_target_weights(
     4. Weights come from ``weighting``, are clipped at ``max_weight`` and are
        **not** renormalised afterwards: leftover weight stays in cash. This
        keeps the sum <= 1 at all times and makes the cap a hard cap.
+       ``weighting="direct"`` is the exception: the score itself is the target
+       weight, so a portfolio can deliberately hold partial cash. Only a
+       clipped sum above 1.0 is scaled back down proportionally.
 
     ``holding_days`` is measured in trading days since first entry; it is
     ignored for names with zero current weight.
@@ -208,6 +211,33 @@ def build_target_weights(
     slots = max(int(top_n) - int(forced_idx.size), 0)
     selected = np.concatenate([forced_idx, candidates[:slots]])
     if selected.size == 0:
+        return target
+
+    if weighting == "direct":
+        # The score *is* the desired target weight. This enables exact portfolio
+        # optimisation outputs (min-variance, risk parity, HRP), volatility-
+        # targeted partial-cash books and single-name dynamic sizing.
+        selected_scores = scores[selected]
+        raw = np.maximum(
+            np.where(np.isfinite(selected_scores), selected_scores, 0.0), 0.0
+        )
+        if forced_idx.size:
+            # Sticky positions with a non-finite or non-positive score keep
+            # their current exposure (capped) so min_holding_days still holds.
+            is_forced = np.isin(selected, forced_idx)
+            retain = is_forced & (
+                ~np.isfinite(selected_scores) | (selected_scores <= 0.0)
+            )
+            if retain.any():
+                raw[retain] = np.clip(
+                    current_weights[selected[retain]], 0.0, float(max_weight)
+                )
+        weights = np.clip(raw, 0.0, float(max_weight))
+        total = float(weights.sum())
+        if math.isfinite(total) and total > 1.0:
+            # Never scale *up*: a sum below 1.0 deliberately leaves cash.
+            weights = weights / total
+        target[selected] = weights
         return target
 
     if weighting == "signal":

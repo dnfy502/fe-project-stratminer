@@ -31,6 +31,7 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset(
         "collections",
         "dataclasses",
         "scipy",
+        "sklearn",
     }
 )
 

@@ -57,7 +57,7 @@ SegmentName = Literal["delivery", "intraday"]
 FillMode = Literal["next_open", "next_close", "t2_open"]
 
 RebalanceFreq = Literal["D", "W", "2W", "M"]
-Weighting = Literal["equal", "signal", "inv_vol"]
+Weighting = Literal["equal", "signal", "inv_vol", "direct"]
 BacktestTier = Literal["tier1_vectorized", "tier2_event"]
 GateStatus = Literal["PASS", "WARN", "FAIL"]
 

@@ -10,9 +10,11 @@ convention:
    logged and the holdout can be read exactly once per trial. Repeating a
    holdout run raises :class:`HoldoutAccessError` unless explicitly allowed.
 
-Trial metadata lives in SQLite (WAL, so a parallel mining process can write
-while an analysis process reads); the daily return series live in a
-per-experiment parquet file for fast matrix loads by the DSR / PBO checks.
+Trial metadata lives in SQLite (WAL with a 30s busy timeout, so parallel
+mining processes can write while an analysis process reads). Every trial's
+daily return series lives in its own immutable parquet file
+(``returns/<experiment_id>/<trial_id>.parquet``) for lock-free parallel writes;
+the loader transparently merges the pre-Wave-6 monolithic file as well.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import re
 import sqlite3
 import threading
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -115,9 +118,15 @@ class TrialRegistry:
         self.registry_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.registry_dir / "trials.sqlite"
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        # Five to ten parallel mining agents share this file. A generous busy
+        # timeout turns rare write contention into a short wait, never a
+        # ``database is locked`` crash.
+        self._conn = sqlite3.connect(
+            str(self.db_path), check_same_thread=False, timeout=30.0
+        )
         self._conn.row_factory = sqlite3.Row
         with self._lock:
+            self._conn.execute("PRAGMA busy_timeout = 30000")
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             for statement in _SCHEMA:
@@ -137,7 +146,17 @@ class TrialRegistry:
 
     # -- helpers -----------------------------------------------------------
     def _returns_path(self, experiment_id: str) -> Path:
+        """Legacy monolithic parquet (kept readable for old registries)."""
+
         return self.registry_dir / f"returns_{_slug(experiment_id)}.parquet"
+
+    def _returns_dir(self, experiment_id: str) -> Path:
+        """Directory of immutable per-trial return files."""
+
+        return self.registry_dir / "returns" / _slug(experiment_id)
+
+    def _trial_returns_path(self, experiment_id: str, trial_id: str) -> Path:
+        return self._returns_dir(experiment_id) / f"{_slug(trial_id)}.parquet"
 
     def _experiment_row(self, experiment_id: str) -> sqlite3.Row:
         row = self._conn.execute(
@@ -253,13 +272,22 @@ class TrialRegistry:
 
     def _append_returns(
         self, experiment_id: str, result: BacktestResult, created_at: str
-    ) -> None:
-        path = self._returns_path(experiment_id)
+    ) -> Path:
+        """Write one immutable per-trial return file (no shared-file locking).
+
+        Each trial owns ``returns/<experiment_id>/<trial_id>.parquet``. Parallel
+        agents therefore never rewrite a monolithic frame, which removes the
+        last source of cross-process lock contention.
+        """
+
         row_count = len(result.daily_dates)
         if row_count != len(result.daily_returns):
             raise ValueError(
                 "daily_dates and daily_returns must have the same length to be registered"
             )
+
+        path = self._trial_returns_path(experiment_id, result.trial_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
 
         frame = pl.DataFrame(
             {
@@ -272,13 +300,12 @@ class TrialRegistry:
             schema_overrides={"trade_date": pl.Date, "daily_return": pl.Float64},
         )
 
-        if path.exists():
-            existing = pl.read_parquet(path)
-            frame = pl.concat([existing, frame], how="vertical_relaxed")
-
+        # Atomic publish: readers either see the old file or the complete new
+        # one, never a half-written parquet.
         tmp_path = path.with_name(path.name + ".tmp")
         frame.write_parquet(tmp_path)
         os.replace(tmp_path, path)
+        return path
 
     def list_trials(self, experiment_id: str, tier: str | None = None) -> list[dict]:
         """List logged trials, newest last, with parsed metric/metadata dicts."""
@@ -315,18 +342,46 @@ class TrialRegistry:
             )
         return out
 
+    def _return_files(self, experiment_id: str) -> list[Path]:
+        """Per-trial return files plus the legacy monolithic file (if any).
+
+        Legacy is listed first so a later per-trial row wins during
+        deduplication: the immutable per-trial file is the source of truth.
+        """
+
+        paths: list[Path] = []
+        legacy = self._returns_path(experiment_id)
+        if legacy.is_file():
+            paths.append(legacy)
+        returns_dir = self._returns_dir(experiment_id)
+        if returns_dir.is_dir():
+            paths.extend(sorted(returns_dir.glob("*.parquet")))
+        return paths
+
+    @staticmethod
+    def _normalise_returns_frame(frame: pl.DataFrame) -> pl.DataFrame:
+        if "tier" not in frame.columns:
+            frame = frame.with_columns(pl.lit("tier1_vectorized").alias("tier"))
+        if "created_at" not in frame.columns:
+            frame = frame.with_columns(pl.lit(None, dtype=pl.Utf8).alias("created_at"))
+        return frame.with_columns(
+            pl.col("trade_date").cast(pl.Date, strict=False),
+            pl.col("trial_id").cast(pl.Utf8, strict=False),
+            pl.col("daily_return").cast(pl.Float64, strict=False),
+            pl.col("tier").cast(pl.Utf8, strict=False),
+        )
+
     def load_return_matrix(
         self, experiment_id: str, tier: str = "tier1_vectorized"
     ) -> tuple[list[str], list[date], np.ndarray]:
         """Return ``(trial_ids, aligned_dates, matrix_T_by_N)`` for verification.
 
-        Trials missing a date contribute 0.0 for that row (they were not running),
-        which keeps the matrix rectangular for DSR / ONC / PBO maths.
+        Reads every immutable ``returns/<experiment_id>/<trial_id>.parquet``
+        file and merges the legacy monolithic file when present, deduplicating
+        by ``(trial_id, trade_date)``. Trials missing a date contribute 0.0 for
+        that row (they were not running), which keeps the matrix rectangular
+        for DSR / ONC / PBO maths.
         """
-
-        path = self._returns_path(experiment_id)
-        if not path.exists():
-            return [], [], np.zeros((0, 0), dtype=np.float64)
 
         with self._lock:
             registered = {
@@ -339,16 +394,34 @@ class TrialRegistry:
         if not registered:
             return [], [], np.zeros((0, 0), dtype=np.float64)
 
-        frame = pl.read_parquet(path)
+        frames: list[pl.DataFrame] = []
+        for path in self._return_files(experiment_id):
+            try:
+                frame = pl.read_parquet(path)
+            except (OSError, pl.exceptions.PolarsError):
+                continue
+            if frame.is_empty() or not {
+                "trial_id",
+                "trade_date",
+                "daily_return",
+            } <= set(frame.columns):
+                continue
+            frames.append(self._normalise_returns_frame(frame))
+        if not frames:
+            return [], [], np.zeros((0, 0), dtype=np.float64)
+
+        frame = pl.concat(frames, how="vertical_relaxed")
         if tier:
             frame = frame.filter(pl.col("tier") == tier)
         frame = frame.filter(pl.col("trial_id").is_in(sorted(registered)))
         if frame.is_empty():
             return [], [], np.zeros((0, 0), dtype=np.float64)
 
+        frame = frame.select(["trade_date", "trial_id", "daily_return"]).unique(
+            subset=["trial_id", "trade_date"], keep="last"
+        )
         pivot = (
-            frame.select(["trade_date", "trial_id", "daily_return"])
-            .pivot(on="trial_id", index="trade_date", values="daily_return")
+            frame.pivot(on="trial_id", index="trade_date", values="daily_return")
             .sort("trade_date")
         )
         trial_ids = sorted(col for col in pivot.columns if col != "trade_date")
@@ -359,6 +432,98 @@ class TrialRegistry:
         aligned_dates = pivot["trade_date"].to_list()
         matrix = pivot.select(trial_ids).to_numpy().astype(np.float64, copy=False)
         return trial_ids, aligned_dates, matrix
+
+    def load_trial_returns(
+        self, experiment_id: str, trial_id: str
+    ) -> tuple[list[date], list[float]]:
+        """Load one trial's ``(dates, daily_returns)`` from disk.
+
+        Prefers the immutable per-trial file, then falls back to a legacy
+        monolithic file so pre-Wave-6 registries keep working.
+        """
+
+        frames: list[pl.DataFrame] = []
+        per_trial = self._trial_returns_path(experiment_id, trial_id)
+        if per_trial.is_file():
+            frame = self._normalise_returns_frame(pl.read_parquet(per_trial))
+            frames.append(frame.filter(pl.col("trial_id") == trial_id))
+
+        legacy = self._returns_path(experiment_id)
+        if legacy.is_file():
+            frame = self._normalise_returns_frame(pl.read_parquet(legacy))
+            frames.append(frame.filter(pl.col("trial_id") == trial_id))
+
+        if not frames:
+            return [], []
+        frame = pl.concat(frames, how="vertical_relaxed")
+        if frame.is_empty():
+            return [], []
+        frame = (
+            frame.select(["trade_date", "daily_return"])
+            .unique(subset=["trade_date"], keep="first")
+            .sort("trade_date")
+        )
+        return (
+            frame["trade_date"].to_list(),
+            [float(value) for value in frame["daily_return"].to_list()],
+        )
+
+    def compute_max_corr_with_existing(
+        self,
+        experiment_id: str,
+        candidate_dates: Sequence[date],
+        candidate_returns: Sequence[float],
+        *,
+        tier: str = "tier1_vectorized",
+        exclude_trial_id: str | None = None,
+    ) -> tuple[float | None, str | None]:
+        """Maximum Pearson correlation against every prior trial.
+
+        Returns ``(max_corr, most_similar_trial_id)`` where ``max_corr`` is the
+        signed maximum across comparable columns, or ``(None, None)`` when no
+        prior trial shares at least 20 finite, non-constant observations.
+        """
+
+        trial_ids, dates, matrix = self.load_return_matrix(experiment_id, tier=tier)
+        if not trial_ids or matrix.ndim != 2 or matrix.size == 0:
+            return None, None
+
+        candidate_by_date = {
+            when: float(value)
+            for when, value in zip(candidate_dates, candidate_returns, strict=False)
+        }
+        mask = np.array([when in candidate_by_date for when in dates], dtype=bool)
+        if int(mask.sum()) < 20:
+            return None, None
+
+        aligned_candidate = np.array(
+            [candidate_by_date[when] for when, keep in zip(dates, mask, strict=False) if keep],
+            dtype=np.float64,
+        )
+        if (
+            aligned_candidate.size < 20
+            or not np.isfinite(aligned_candidate).all()
+            or float(np.std(aligned_candidate)) <= 1e-12
+        ):
+            return None, None
+
+        best_corr: float | None = None
+        best_trial: str | None = None
+        for column, trial_id in enumerate(trial_ids):
+            if exclude_trial_id is not None and trial_id == exclude_trial_id:
+                continue
+            existing = matrix[mask, column].astype(np.float64, copy=False)
+            if existing.size < 20 or not np.isfinite(existing).all():
+                continue
+            if float(np.std(existing)) <= 1e-12:
+                continue
+            corr = float(np.corrcoef(existing, aligned_candidate)[0, 1])
+            if not np.isfinite(corr):
+                continue
+            if best_corr is None or corr > best_corr:
+                best_corr = corr
+                best_trial = trial_id
+        return best_corr, best_trial
 
     # -- verification ------------------------------------------------------
     def log_verification(self, experiment_id: str, report: VerificationReport) -> str:

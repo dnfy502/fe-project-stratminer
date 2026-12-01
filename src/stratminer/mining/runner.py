@@ -104,6 +104,30 @@ def _params_key(family: str, params: dict[str, Any]) -> tuple[str, str]:
     return family, json.dumps(params, sort_keys=True, default=str)
 
 
+def _filter_ever_tradable(panel: pl.DataFrame) -> pl.DataFrame:
+    """Drop ISINs that are never tradable anywhere in ``panel``.
+
+    Dead / SME / BE listings can outnumber live names several-fold and still
+    cost Tier 2 a full event replay. Keeping every row of an ever-tradable ISIN
+    preserves all warmup bars, so trading output is bit-for-bit identical while
+    the verification panel shrinks dramatically.
+    """
+
+    if panel.is_empty() or "tradable_mask" not in panel.columns:
+        return panel
+    ever_tradable = (
+        panel.filter(
+            pl.col("tradable_mask").cast(pl.Boolean, strict=False).fill_null(False)
+        )
+        .select("isin")
+        .unique()
+    )
+    if ever_tradable.is_empty():
+        return panel
+    filtered = panel.filter(pl.col("isin").is_in(ever_tradable["isin"].to_list()))
+    return filtered if not filtered.is_empty() else panel
+
+
 def _choose_pbo_blocks(n_obs: int) -> int:
     """Largest even block count that keeps at least ~10 obs per block.
 
@@ -127,6 +151,8 @@ def _resolve_signal_fn(
     *,
     trial: dict[str, Any] | None = None,
     use_sandbox_for_custom: bool = True,
+    static_panel_id: int | None = None,
+    static_panel_path: Path | None = None,
 ) -> SignalFn:
     """Resolve a signal function for a logged trial.
 
@@ -150,7 +176,10 @@ def _resolve_signal_fn(
             candidate_path = Path(str(candidate))
             if candidate_path.is_file():
                 return make_custom_signal_fn(
-                    candidate_path, use_sandbox=use_sandbox_for_custom
+                    candidate_path,
+                    use_sandbox=use_sandbox_for_custom,
+                    static_panel_id=static_panel_id,
+                    static_panel_path=static_panel_path,
                 )
 
     try:
@@ -406,14 +435,22 @@ def make_custom_signal_fn(
     *,
     use_sandbox: bool = True,
     timeout_sec: float = 30.0,
+    static_panel_id: int | None = None,
+    static_panel_path: Path | None = None,
 ) -> SignalFn:
     """Build a ``SignalFn`` around an on-disk ``.py`` candidate.
 
     The source is always statically validated first. With ``use_sandbox=True``
-    (the default) every call writes the supplied panel to a temporary Parquet
-    file and executes the candidate through the real bubblewrap sandbox, which
-    is what lets :func:`stratminer.verify.causality_perturbation_test` and the
-    frozen-holdout path re-run custom strategies safely.
+    (the default) every call executes the candidate through the real bubblewrap
+    sandbox, which is what lets
+    :func:`stratminer.verify.causality_perturbation_test` and the frozen-holdout
+    path re-run custom strategies safely.
+
+    ``static_panel_id`` / ``static_panel_path`` are a Tier 2 speed optimisation:
+    when the caller passes the *same* panel object that was already serialised
+    once (the base run and every parameter neighbour), the existing parquet is
+    reused instead of rewriting tens of megabytes per call. Any other panel
+    object (the corrupted causality copies) is serialised freshly.
     """
 
     candidate = Path(candidate_path)
@@ -427,6 +464,21 @@ def make_custom_signal_fn(
     if use_sandbox:
 
         def sandboxed_signal_fn(panel: pl.DataFrame, params: dict[str, Any]) -> pl.DataFrame:
+            reusable = (
+                static_panel_id is not None
+                and static_panel_path is not None
+                and id(panel) == static_panel_id
+                and Path(static_panel_path).is_file()
+            )
+            if reusable:
+                run = run_strategy_in_sandbox(
+                    candidate,
+                    Path(static_panel_path),
+                    dict(params),
+                    timeout_sec=timeout_sec,
+                )
+                return run.signals
+
             with tempfile.TemporaryDirectory(prefix="stratminer-resignals-") as work:
                 panel_path = Path(work) / "panel.parquet"
                 panel.write_parquet(panel_path)
@@ -480,6 +532,8 @@ def run_custom_candidate_file(
     fill_mode: FillMode = "next_open",
     hypothesis: str = "",
     reports_dir: Path | None = None,
+    island: str = "default",
+    agent: str = "agent",
 ) -> BacktestResult:
     """Run one user-supplied candidate file, snapshot it, then log the trial."""
 
@@ -525,6 +579,16 @@ def run_custom_candidate_file(
     snapshot, digest = _snapshot_candidate(
         registry, result.trial_id, candidate_path, source
     )
+
+    max_corr, most_similar = registry.compute_max_corr_with_existing(
+        experiment_id,
+        result.daily_dates,
+        result.daily_returns,
+        tier="tier1_vectorized",
+        exclude_trial_id=result.trial_id,
+    )
+    is_clone_warning = bool(max_corr is not None and max_corr >= 0.85)
+
     result.metadata.update(
         {
             "sandbox_backend": backend,
@@ -533,6 +597,11 @@ def run_custom_candidate_file(
             "candidate_source_name": candidate_path.name,
             "candidate_sha256": digest,
             "hypothesis": str(hypothesis or ""),
+            "island": str(island or "default"),
+            "agent": str(agent or "agent"),
+            "max_corr_with_existing": max_corr,
+            "most_similar_trial_id": most_similar,
+            "is_clone_warning": is_clone_warning,
         }
     )
     registry.log_trial(experiment_id, result)
@@ -550,6 +619,11 @@ def run_custom_candidate_file(
             "candidate_path": str(snapshot),
             "candidate_sha256": digest,
             "sandbox_backend": backend,
+            "island": str(island or "default"),
+            "agent": str(agent or "agent"),
+            "max_corr_with_existing": max_corr,
+            "most_similar_trial_id": most_similar,
+            "is_clone_warning": is_clone_warning,
             "sharpe": float(metrics.sharpe),
             "cagr": float(metrics.cagr),
             "max_drawdown": float(metrics.max_drawdown),
@@ -613,83 +687,97 @@ def verify_top_candidates(
     if matrix.ndim != 2 or matrix.shape[0] < 2 or matrix.shape[1] < 2:
         trial_returns_matrix = None
 
+    # Permanently untradable ISINs can never contribute a fill, so drop them
+    # before the event-driven replay (~75% fewer rows on a real NSE panel).
+    verify_panel = _filter_ever_tradable(train_panel)
+
     reports: list[VerificationReport] = []
-    for trial in selected:
-        spec = _trial_spec(trial)
-        signal_fn = _resolve_signal_fn(
-            trial["trial_id"],
-            spec,
-            custom_signal_fns,
-            trial=trial,
-            use_sandbox_for_custom=use_sandbox_for_custom,
-        )
+    # Serialise the filtered panel once per verify run. The base backtest and
+    # all six parameter neighbours share this exact object, so the sandbox
+    # reuses this file instead of rewriting it for every call.
+    with tempfile.TemporaryDirectory(prefix="stratminer-verify-panel-") as work:
+        base_panel_path = Path(work) / "base_panel.parquet"
+        verify_panel.write_parquet(base_panel_path)
+        static_panel_id = id(verify_panel)
 
-        neighbors = _param_neighbors_for(spec)[:MAX_PARAM_NEIGHBORS]
-
-        signal_cache: dict[tuple[str, str], pl.DataFrame] = {}
-
-        def run_backtest_fn(
-            panel: pl.DataFrame,
-            strat: StrategySpec,
-            cost_profile: CostProfileName,
-            fill_mode: FillMode,
-            *,
-            _fn: SignalFn = signal_fn,
-            _cache: dict[tuple[str, str], pl.DataFrame] = signal_cache,
-        ) -> BacktestResult:
-            key = _params_key(strat.family, dict(strat.params))
-            signals = _cache.get(key)
-            if signals is None:
-                signals = _fn(panel, dict(strat.params))
-                _cache[key] = signals
-            return run_event_backtest(
-                panel,
-                signals,
-                strat,
-                costs_config,
-                cost_profile=cost_profile,
-                fill_mode=fill_mode,
-                initial_capital_inr=experiment_config.initial_capital_inr,
+        for trial in selected:
+            spec = _trial_spec(trial)
+            signal_fn = _resolve_signal_fn(
+                trial["trial_id"],
+                spec,
+                custom_signal_fns,
+                trial=trial,
+                use_sandbox_for_custom=use_sandbox_for_custom,
+                static_panel_id=static_panel_id,
+                static_panel_path=base_panel_path,
             )
 
-        report = run_verification_suite(
-            trial["trial_id"],
-            spec,
-            signal_fn,
-            train_panel,
-            run_backtest_fn,
-            experiment_config,
-            trial_returns_matrix=trial_returns_matrix,
-            param_neighbors=neighbors,
-            benchmark_dates=benchmark_dates,
-            benchmark_closes=benchmark_closes,
-        )
-        registry.log_verification(experiment_id, report)
+            neighbors = _param_neighbors_for(spec)[:MAX_PARAM_NEIGHBORS]
 
-        base_metrics = report.cost_regime_metrics.get("base")
-        trimmed_metrics = report.trimmed_metrics
-        failed_gates = [gate.name for gate in report.gates if not gate.passed]
-        _append_research_log(
-            reports_dir,
-            experiment_id,
-            {
-                "event": "verify",
-                "trial_id": report.trial_id,
-                "strategy_name": report.strategy.name,
-                "family": report.strategy.family,
-                "overall_passed": bool(report.overall_passed),
-                "dsr": report.dsr,
-                "n_eff": report.n_eff,
-                "pbo": report.pbo,
-                "causality_passed": bool(report.causality_passed),
-                "base_sharpe": None if base_metrics is None else float(base_metrics.sharpe),
-                "trimmed_sharpe": (
-                    None if trimmed_metrics is None else float(trimmed_metrics.sharpe)
-                ),
-                "failed_gates": failed_gates,
-            },
-        )
-        reports.append(report)
+            signal_cache: dict[tuple[str, str], pl.DataFrame] = {}
+
+            def run_backtest_fn(
+                panel: pl.DataFrame,
+                strat: StrategySpec,
+                cost_profile: CostProfileName,
+                fill_mode: FillMode,
+                *,
+                _fn: SignalFn = signal_fn,
+                _cache: dict[tuple[str, str], pl.DataFrame] = signal_cache,
+            ) -> BacktestResult:
+                key = _params_key(strat.family, dict(strat.params))
+                signals = _cache.get(key)
+                if signals is None:
+                    signals = _fn(panel, dict(strat.params))
+                    _cache[key] = signals
+                return run_event_backtest(
+                    panel,
+                    signals,
+                    strat,
+                    costs_config,
+                    cost_profile=cost_profile,
+                    fill_mode=fill_mode,
+                    initial_capital_inr=experiment_config.initial_capital_inr,
+                )
+
+            report = run_verification_suite(
+                trial["trial_id"],
+                spec,
+                signal_fn,
+                verify_panel,
+                run_backtest_fn,
+                experiment_config,
+                trial_returns_matrix=trial_returns_matrix,
+                param_neighbors=neighbors,
+                benchmark_dates=benchmark_dates,
+                benchmark_closes=benchmark_closes,
+            )
+            registry.log_verification(experiment_id, report)
+
+            base_metrics = report.cost_regime_metrics.get("base")
+            trimmed_metrics = report.trimmed_metrics
+            failed_gates = [gate.name for gate in report.gates if not gate.passed]
+            _append_research_log(
+                reports_dir,
+                experiment_id,
+                {
+                    "event": "verify",
+                    "trial_id": report.trial_id,
+                    "strategy_name": report.strategy.name,
+                    "family": report.strategy.family,
+                    "overall_passed": bool(report.overall_passed),
+                    "dsr": report.dsr,
+                    "n_eff": report.n_eff,
+                    "pbo": report.pbo,
+                    "causality_passed": bool(report.causality_passed),
+                    "base_sharpe": None if base_metrics is None else float(base_metrics.sharpe),
+                    "trimmed_sharpe": (
+                        None if trimmed_metrics is None else float(trimmed_metrics.sharpe)
+                    ),
+                    "failed_gates": failed_gates,
+                },
+            )
+            reports.append(report)
 
     return reports
 
@@ -866,6 +954,11 @@ def get_research_history(
                 "num_trades": int(metrics.get("num_trades", 0) or 0),
                 "hypothesis": metadata.get("hypothesis", ""),
                 "candidate_path": metadata.get("candidate_path"),
+                "island": metadata.get("island", "default"),
+                "agent": metadata.get("agent", "agent"),
+                "max_corr_with_existing": metadata.get("max_corr_with_existing"),
+                "most_similar_trial_id": metadata.get("most_similar_trial_id"),
+                "is_clone_warning": bool(metadata.get("is_clone_warning", False)),
                 "verification": _verification_summary(verification),
             }
         )
@@ -876,6 +969,17 @@ def get_research_history(
             "strategy_name": trial.get("strategy_name"),
             "family": trial.get("strategy_family"),
             "hypothesis": (trial.get("metadata") or {}).get("hypothesis", ""),
+            "island": (trial.get("metadata") or {}).get("island", "default"),
+            "agent": (trial.get("metadata") or {}).get("agent", "agent"),
+            "max_corr_with_existing": (trial.get("metadata") or {}).get(
+                "max_corr_with_existing"
+            ),
+            "most_similar_trial_id": (trial.get("metadata") or {}).get(
+                "most_similar_trial_id"
+            ),
+            "is_clone_warning": bool(
+                (trial.get("metadata") or {}).get("is_clone_warning", False)
+            ),
             "created_at": trial.get("created_at"),
         }
         for trial in trials
@@ -953,6 +1057,11 @@ def inspect_trial(
 
     metadata = trial.get("metadata") or {}
     candidate_path = metadata.get("candidate_path")
+    island = metadata.get("island") or "default"
+    agent = metadata.get("agent") or "agent"
+    max_corr = metadata.get("max_corr_with_existing")
+    most_similar = metadata.get("most_similar_trial_id")
+    is_clone_warning = bool(metadata.get("is_clone_warning", False))
     candidate_info = {
         "path": candidate_path,
         "exists": bool(candidate_path) and Path(str(candidate_path)).is_file(),
@@ -960,6 +1069,11 @@ def inspect_trial(
         "sha256": metadata.get("candidate_sha256"),
         "hypothesis": metadata.get("hypothesis", ""),
         "sandbox_backend": metadata.get("sandbox_backend"),
+        "island": island,
+        "agent": agent,
+        "max_corr_with_existing": max_corr,
+        "most_similar_trial_id": most_similar,
+        "is_clone_warning": is_clone_warning,
     }
 
     verification_block: dict[str, Any] | None = None
@@ -1009,9 +1123,21 @@ def inspect_trial(
             "start_date": trial.get("start_date"),
             "end_date": trial.get("end_date"),
             "created_at": trial.get("created_at"),
+            "island": island,
+            "agent": agent,
         },
         "strategy": trial.get("strategy"),
         "candidate": candidate_info,
+        "island": island,
+        "agent": agent,
+        "max_corr_with_existing": max_corr,
+        "most_similar_trial_id": most_similar,
+        "is_clone_warning": is_clone_warning,
+        "novelty": {
+            "max_corr_with_existing": max_corr,
+            "most_similar_trial_id": most_similar,
+            "is_clone_warning": is_clone_warning,
+        },
         "tier1_metrics": trial.get("metrics") or {},
         "verification": verification_block,
         "gate_diagnostics": gate_diagnostics,

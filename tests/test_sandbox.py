@@ -116,6 +116,7 @@ def test_allow_and_ban_sets_match_contract() -> None:
             "collections",
             "dataclasses",
             "scipy",
+            "sklearn",
         }
     )
     assert {"eval", "exec", "open", "__import__", "getattr"} <= BANNED_CALLS

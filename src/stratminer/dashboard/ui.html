@@ -1,0 +1,1304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stratminer · research dashboard</title>
+<style>
+  :root {
+    --bg: #080b10;
+    --bg-elev: #0d1219;
+    --panel: #11171f;
+    --panel-2: #141c26;
+    --line: #1e2833;
+    --line-soft: #18212b;
+    --text: #e7eef6;
+    --muted: #8b98a9;
+    --muted-2: #64748b;
+    --emerald: #34d399;
+    --emerald-dim: rgba(52, 211, 153, 0.13);
+    --amber: #fbbf24;
+    --amber-dim: rgba(251, 191, 36, 0.13);
+    --rose: #fb7185;
+    --rose-dim: rgba(251, 113, 133, 0.13);
+    --blue: #60a5fa;
+    --blue-dim: rgba(96, 165, 250, 0.13);
+    --violet: #a78bfa;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background:
+      radial-gradient(1200px 600px at 8% -10%, rgba(96, 165, 250, 0.08), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgba(167, 139, 250, 0.07), transparent 55%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.45;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection { background: rgba(96, 165, 250, 0.3); }
+  .mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  button { font-family: inherit; color: inherit; }
+  .app { max-width: 1680px; margin: 0 auto; padding: 0 22px 48px; }
+
+  /* ---------- header ---------- */
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+    padding: 16px 0 14px; margin-bottom: 4px;
+    background: linear-gradient(180deg, rgba(8, 11, 16, 0.96) 65%, rgba(8, 11, 16, 0));
+    backdrop-filter: blur(8px);
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 9px;
+    background: linear-gradient(135deg, #1e3a5f, #0d1b2c);
+    border: 1px solid #2b4663; display: grid; place-items: center;
+    box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.08), 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+  .brand-mark svg { display: block; }
+  .brand h1 { margin: 0; font-size: 16px; letter-spacing: -0.01em; font-weight: 650; }
+  .brand-sub { margin: 0; font-size: 11px; color: var(--muted-2); letter-spacing: 0.06em; text-transform: uppercase; }
+  .topbar .spacer { flex: 1; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 5px 10px; border-radius: 999px; font-size: 12px;
+    background: var(--panel-2); border: 1px solid var(--line); color: var(--muted);
+    white-space: nowrap;
+  }
+  .badge b { color: var(--text); font-weight: 600; }
+  .badge.exp { font-family: var(--mono); color: #c9d7e8; border-color: #243448; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 9px; border-radius: 999px; font-size: 11px;
+    font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase;
+    border: 1px solid transparent; white-space: nowrap;
+  }
+  .pill.ok { background: var(--emerald-dim); color: var(--emerald); border-color: rgba(52, 211, 153, 0.28); }
+  .pill.warn { background: var(--amber-dim); color: var(--amber); border-color: rgba(251, 191, 36, 0.28); }
+  .pill.bad { background: var(--rose-dim); color: var(--rose); border-color: rgba(251, 113, 133, 0.28); }
+  .pill.info { background: var(--blue-dim); color: var(--blue); border-color: rgba(96, 165, 250, 0.28); }
+  .pill.neutral { background: rgba(148, 163, 184, 0.09); color: #b6c2d2; border-color: rgba(148, 163, 184, 0.22); }
+  .pill.live { background: var(--emerald-dim); color: var(--emerald); border-color: rgba(52, 211, 153, 0.28); }
+  .pill.idle { background: rgba(148, 163, 184, 0.08); color: var(--muted); border-color: rgba(148, 163, 184, 0.18); }
+  .approved { color: var(--emerald); border-color: rgba(52, 211, 153, 0.28); background: var(--emerald-dim); }
+  .rejected { color: var(--rose); border-color: rgba(251, 113, 133, 0.28); background: var(--rose-dim); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted-2); display: inline-block; }
+  .dot.live { background: var(--emerald); box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.13); animation: pulse 2.4s infinite; }
+  .dot.idle { background: var(--amber); }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; font-size: 12px; color: var(--muted); }
+  .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .track { width: 34px; height: 19px; border-radius: 999px; background: #1f2937; border: 1px solid #2b3a4d; position: relative; transition: background 0.16s; }
+  .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #8996a8; transition: transform 0.16s, background 0.16s; }
+  .switch input:checked + .track { background: rgba(52, 211, 153, 0.22); border-color: rgba(52, 211, 153, 0.4); }
+  .switch input:checked + .track::after { transform: translateX(15px); background: var(--emerald); }
+  .switch input:focus-visible + .track { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .updated { font-family: var(--mono); font-size: 11px; color: var(--muted-2); white-space: nowrap; }
+  .btn {
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+    padding: 7px 12px; border-radius: 9px; font-size: 12px; font-weight: 550; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 7px; transition: border-color 0.15s, background 0.15s, transform 0.05s;
+  }
+  .btn:hover { border-color: #2f4053; background: #18212c; }
+  .btn:active { transform: translateY(1px); }
+  .btn.spinning svg { animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---------- KPI strip ---------- */
+  .kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin: 12px 0 18px; }
+  .kpi {
+    background: linear-gradient(180deg, var(--panel), var(--bg-elev));
+    border: 1px solid var(--line-soft); border-radius: 13px; padding: 13px 15px 12px;
+    position: relative; overflow: hidden;
+  }
+  .kpi::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 1px; background: linear-gradient(90deg, transparent, rgba(148, 163, 184, 0.22), transparent); }
+  .kpi-label { font-size: 10.5px; letter-spacing: 0.075em; text-transform: uppercase; color: var(--muted-2); font-weight: 600; }
+  .kpi-value { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 25px; font-weight: 600; letter-spacing: -0.02em; margin: 5px 0 2px; }
+  .kpi-sub { font-size: 11px; color: var(--muted-2); }
+  .kpi-value.ok { color: var(--emerald); }
+  .kpi-value.warn { color: var(--amber); }
+  .kpi-value.bad { color: var(--rose); }
+
+  /* ---------- layout ---------- */
+  .layout { display: grid; grid-template-columns: 316px minmax(0, 1fr); gap: 16px; align-items: start; }
+  .rail { position: sticky; top: 78px; display: flex; flex-direction: column; gap: 14px; max-height: calc(100vh - 94px); overflow-y: auto; padding-right: 2px; scrollbar-width: thin; }
+  .panel { background: var(--panel); border: 1px solid var(--line-soft); border-radius: 14px; overflow: hidden; }
+  .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--line-soft); }
+  .panel-head h2 { margin: 0; font-size: 12px; letter-spacing: 0.075em; text-transform: uppercase; color: #aebbcb; font-weight: 650; }
+  .panel-head .hint { font-size: 11px; color: var(--muted-2); font-family: var(--mono); }
+  .panel-body { padding: 12px; }
+  .section-label { padding: 0 2px 8px; font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted-2); font-weight: 650; display: flex; align-items: center; justify-content: space-between; }
+  .rail-scroll { max-height: 44vh; overflow-y: auto; scrollbar-width: thin; }
+
+  /* ---------- islands ---------- */
+  .island-all {
+    width: 100%; text-align: left; border: 1px solid var(--line-soft); background: var(--bg-elev);
+    border-radius: 11px; padding: 10px 12px; cursor: pointer; display: flex; align-items: center; gap: 8px;
+    font-size: 12.5px; font-weight: 600; color: #c7d4e3; margin-bottom: 9px;
+  }
+  .island-all:hover { border-color: #2b3b4e; }
+  .island-all.active { border-color: rgba(96, 165, 250, 0.4); background: var(--blue-dim); color: #cfe3ff; }
+  .island { border: 1px solid var(--line-soft); border-radius: 11px; background: var(--bg-elev); margin-bottom: 9px; overflow: hidden; }
+  .island.active { border-color: rgba(96, 165, 250, 0.38); box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.06); }
+  .island-head { width: 100%; background: none; border: 0; padding: 10px 11px; cursor: pointer; text-align: left; display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: center; }
+  .island-head:hover { background: rgba(148, 163, 184, 0.04); }
+  .island-name { font-size: 12.5px; font-weight: 650; letter-spacing: -0.005em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chev { color: var(--muted-2); font-size: 10px; transition: transform 0.15s; }
+  .island.open .chev { transform: rotate(90deg); }
+  .island-meta { padding: 0 11px 9px; margin-top: -3px; font-size: 10.5px; color: var(--muted-2); display: flex; gap: 7px; flex-wrap: wrap; font-family: var(--mono); }
+  .agents { border-top: 1px solid var(--line-soft); padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .agent {
+    border: 1px solid transparent; background: transparent; text-align: left; cursor: pointer;
+    border-radius: 8px; padding: 7px 8px; display: flex; flex-direction: column; gap: 3px;
+  }
+  .agent:hover { background: rgba(148, 163, 184, 0.05); border-color: var(--line-soft); }
+  .agent.active { background: var(--blue-dim); border-color: rgba(96, 165, 250, 0.3); }
+  .agent-top { display: flex; align-items: center; gap: 7px; }
+  .agent-name { font-size: 12px; font-weight: 600; color: #c9d6e5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .agent-stats { font-family: var(--mono); font-size: 10.5px; color: var(--muted-2); }
+  .agent-hyp { font-size: 10.5px; color: var(--muted); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .empty { color: var(--muted-2); font-size: 12px; padding: 16px 8px; text-align: center; line-height: 1.55; }
+
+  /* ---------- feed ---------- */
+  .feed { display: flex; flex-direction: column; gap: 1px; max-height: 300px; overflow-y: auto; scrollbar-width: thin; }
+  .feed-item { display: grid; grid-template-columns: 52px 1fr; gap: 9px; padding: 8px 9px; border-radius: 8px; }
+  .feed-item:hover { background: rgba(148, 163, 184, 0.04); }
+  .feed-time { font-family: var(--mono); font-size: 10px; color: var(--muted-2); padding-top: 2px; }
+  .feed-main { min-width: 0; }
+  .feed-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .feed-kind { font-size: 9.5px; font-weight: 750; letter-spacing: 0.05em; }
+  .feed-kind.ok { color: var(--emerald); }
+  .feed-kind.bad { color: var(--rose); }
+  .feed-kind.info { color: var(--blue); }
+  .feed-kind.warn { color: var(--amber); }
+  .feed-kind.live { color: var(--emerald); }
+  .feed-kind.neutral { color: var(--muted); }
+  .feed-msg { font-size: 11.5px; color: #b7c4d3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .feed-sub { font-size: 10px; color: var(--muted-2); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* ---------- workspace ---------- */
+  .workspace { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .chart-wrap { position: relative; padding: 6px 6px 2px; }
+  svg.chart { width: 100%; height: auto; display: block; overflow: visible; }
+  .chart .grid-line { stroke: #1b2531; stroke-width: 1; }
+  .chart .axis-text { fill: #64748b; font-family: var(--mono); font-size: 10px; }
+  .chart .series-line { fill: none; stroke-linecap: round; stroke-linejoin: round; transition: opacity 0.15s; }
+  .chart .series-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
+  .chart .crosshair { stroke: #3b4c60; stroke-width: 1; stroke-dasharray: 3 3; opacity: 0; }
+  .chart .hover-dot { opacity: 0; }
+  .chart-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted-2); font-size: 12.5px; text-align: center; padding: 30px; }
+  .tooltip {
+    position: absolute; pointer-events: none; opacity: 0; z-index: 10;
+    background: rgba(10, 15, 22, 0.96); border: 1px solid #2a3a4d; border-radius: 10px;
+    padding: 9px 11px; min-width: 190px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+    transition: opacity 0.1s; font-size: 11.5px;
+  }
+  .tooltip .tt-date { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-bottom: 6px; letter-spacing: 0.02em; }
+  .tt-row { display: flex; align-items: center; gap: 7px; padding: 1.5px 0; }
+  .tt-swatch { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+  .tt-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; color: #c9d5e4; }
+  .tt-val { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .legend { display: flex; flex-wrap: wrap; gap: 5px 8px; padding: 8px 12px 13px; }
+  .legend-item {
+    display: inline-flex; align-items: center; gap: 7px; cursor: pointer; border: 1px solid transparent;
+    background: transparent; border-radius: 7px; padding: 3px 7px; font-size: 11px; color: var(--muted);
+  }
+  .legend-item:hover { border-color: var(--line); color: var(--text); }
+  .legend-item.active { border-color: #2b3d52; background: rgba(96, 165, 250, 0.07); color: var(--text); }
+  .legend-swatch { width: 9px; height: 9px; border-radius: 2px; }
+  .legend-sharpe { font-family: var(--mono); color: var(--muted-2); font-size: 10px; }
+
+  /* ---------- table ---------- */
+  .table-wrap { overflow-x: auto; }
+  table.trials { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.trials th {
+    text-align: left; padding: 9px 12px; font-size: 10.5px; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--muted-2); font-weight: 650; white-space: nowrap;
+    border-bottom: 1px solid var(--line); background: rgba(10, 15, 22, 0.45); position: sticky; top: 0;
+  }
+  table.trials th.sortable { cursor: pointer; user-select: none; }
+  table.trials th.sortable:hover { color: #c4d1e1; }
+  table.trials th .arrow { color: var(--blue); margin-left: 3px; }
+  table.trials td { padding: 9px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; white-space: nowrap; }
+  table.trials tbody tr { cursor: pointer; transition: background 0.1s; }
+  table.trials tbody tr:hover { background: rgba(96, 165, 250, 0.05); }
+  table.trials tbody tr.selected { background: rgba(96, 165, 250, 0.1); box-shadow: inset 2px 0 0 var(--blue); }
+  table.trials tbody tr:last-child td { border-bottom: 0; }
+  .cell-stack { display: flex; flex-direction: column; gap: 1px; }
+  .cell-stack .strong { font-weight: 600; color: #dbe6f3; }
+  .cell-stack .mini { font-size: 10px; color: var(--muted-2); }
+  .tag { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 6px; font-size: 10px; font-family: var(--mono); border: 1px solid var(--line); color: #aebdcf; background: rgba(148, 163, 184, 0.05); }
+  .tag + .tag { margin-left: 4px; }
+  .tag.island { border-color: #2a3d54; color: #9ec0e8; background: rgba(96, 165, 250, 0.06); }
+  .tag.agent { border-color: #3a2f4e; color: #c3b1ec; background: rgba(167, 139, 250, 0.06); }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .pos { color: var(--emerald); }
+  .neg { color: var(--rose); }
+  .muted { color: var(--muted-2); }
+  .clone { margin-left: 5px; color: var(--amber); font-size: 9.5px; font-weight: 700; letter-spacing: 0.03em; }
+  .empty-row td { text-align: center; color: var(--muted-2); padding: 28px 10px !important; cursor: default; }
+
+  /* ---------- detail ---------- */
+  .detail-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 14px; }
+  .detail-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .detail-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding: 15px 16px; border-bottom: 1px solid var(--line-soft); }
+  .detail-head h3 { margin: 0 0 2px; font-size: 16px; letter-spacing: -0.015em; }
+  .detail-head .sub { font-family: var(--mono); font-size: 10.5px; color: var(--muted-2); }
+  .detail-head .pills { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  .hypothesis {
+    margin: 0; padding: 13px 16px; border-left: 2px solid rgba(96, 165, 250, 0.5);
+    background: linear-gradient(90deg, rgba(96, 165, 250, 0.07), transparent 80%);
+    color: #c8d5e5; font-size: 13px; line-height: 1.6; font-style: italic;
+  }
+  .explain { margin: 0; padding: 10px 16px 12px; font-size: 12px; color: var(--muted); line-height: 1.55; border-top: 1px solid var(--line-soft); }
+  .meta-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line-soft); border-top: 1px solid var(--line-soft); }
+  .meta-cell { background: var(--panel); padding: 10px 13px; }
+  .meta-cell .k { font-size: 9.5px; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted-2); font-weight: 650; }
+  .meta-cell .v { font-family: var(--mono); font-size: 12px; color: #d3e0ee; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
+  .params { margin: 0; padding: 12px 16px; font-family: var(--mono); font-size: 11px; line-height: 1.55; color: #9fb0c4; overflow-x: auto; border-top: 1px solid var(--line-soft); background: rgba(6, 10, 15, 0.4); }
+  .novelty { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--line-soft); font-size: 11.5px; color: var(--muted); }
+  .novelty .bar { flex: 1; height: 5px; border-radius: 999px; background: #1c2733; overflow: hidden; max-width: 180px; }
+  .novelty .bar span { display: block; height: 100%; border-radius: 999px; }
+  .card-title { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 11px 14px; border-bottom: 1px solid var(--line-soft); }
+  .card-title h4 { margin: 0; font-size: 11px; letter-spacing: 0.07em; text-transform: uppercase; color: #a9b7c8; font-weight: 650; }
+  .card-title .hint { font-size: 10.5px; color: var(--muted-2); font-family: var(--mono); }
+  .card-body { padding: 12px 14px; }
+  table.mini { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  table.mini th { text-align: right; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted-2); font-weight: 650; padding: 3px 6px 7px; }
+  table.mini th:first-child, table.mini td:first-child { text-align: left; }
+  table.mini td { text-align: right; padding: 6px; border-top: 1px solid var(--line-soft); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  table.mini td:first-child { font-family: var(--sans); color: #c4d1e1; }
+  .bar-cell { width: 74px; }
+  .sbar { height: 4px; border-radius: 999px; background: #1b2734; overflow: hidden; }
+  .sbar span { display: block; height: 100%; border-radius: 999px; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .stat-box { border: 1px solid var(--line-soft); border-radius: 10px; padding: 10px 12px; background: var(--bg-elev); }
+  .stat-box .label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted-2); font-weight: 650; }
+  .stat-box .value { font-family: var(--mono); font-size: 17px; margin-top: 2px; letter-spacing: -0.01em; }
+  .stat-box .delta { font-family: var(--mono); font-size: 10.5px; margin-top: 1px; }
+  .years { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); gap: 7px; }
+  .year { border: 1px solid var(--line-soft); border-radius: 9px; padding: 8px 9px; background: var(--bg-elev); }
+  .year .y { font-family: var(--mono); font-size: 10px; color: var(--muted-2); }
+  .year .ret { font-family: var(--mono); font-size: 13.5px; font-weight: 600; margin: 1px 0; }
+  .year .sh { font-family: var(--mono); font-size: 10px; color: var(--muted-2); }
+  .regimes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .regime { border: 1px solid var(--line-soft); border-left-width: 2px; border-radius: 9px; padding: 8px 10px; background: var(--bg-elev); }
+  .regime.bull { border-left-color: var(--emerald); }
+  .regime.bear { border-left-color: var(--rose); }
+  .regime .label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted-2); }
+  .regime .vals { display: flex; gap: 12px; margin-top: 3px; font-family: var(--mono); font-size: 12px; }
+  .gate-list { display: flex; flex-direction: column; }
+  .gate { display: grid; grid-template-columns: 178px 58px 1fr; gap: 9px; align-items: baseline; padding: 7px 14px; border-top: 1px solid var(--line-soft); }
+  .gate:first-child { border-top: 0; }
+  .gate .g-name { font-family: var(--mono); font-size: 10.5px; color: #b9c7d8; overflow: hidden; text-overflow: ellipsis; }
+  .gate .g-sum { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  .code-view { border-top: 1px solid var(--line-soft); }
+  .code-view summary { cursor: pointer; padding: 10px 14px; font-size: 11px; color: #a9b7c8; letter-spacing: 0.03em; list-style: none; display: flex; align-items: center; gap: 8px; }
+  .code-view summary::-webkit-details-marker { display: none; }
+  .code-view summary::before { content: "▸"; color: var(--muted-2); font-size: 10px; transition: transform 0.15s; }
+  .code-view[open] summary::before { transform: rotate(90deg); }
+  .code-actions { padding: 0 14px 8px; }
+  .code-copy { border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); border-radius: 6px; padding: 3px 8px; font-size: 10px; cursor: pointer; }
+  .code-copy:hover { color: var(--text); border-color: #2f4053; }
+  pre.code { margin: 0; padding: 12px 14px 16px; font-family: var(--mono); font-size: 11px; line-height: 1.55; color: #b8c7d9; background: #070b10; overflow-x: auto; max-height: 440px; overflow-y: auto; }
+
+  .error-banner { display: none; margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; background: var(--rose-dim); border: 1px solid rgba(251, 113, 133, 0.3); color: #ffc4cd; font-size: 12px; }
+  .error-banner.show { display: block; }
+
+  @media (max-width: 1360px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 1120px) {
+    .layout { grid-template-columns: 1fr; }
+    .rail { position: static; max-height: none; }
+    .detail-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 720px) {
+    .app { padding: 0 12px 36px; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .split, .regimes { grid-template-columns: 1fr; }
+    .topbar { gap: 10px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M2 12.5 5.5 8l2.5 2.5L14 3.5" stroke="#60a5fa" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="14" cy="3.5" r="1.4" fill="#34d399"/>
+        </svg>
+      </span>
+      <div>
+        <h1>stratminer</h1>
+        <p class="brand-sub">research control room</p>
+      </div>
+    </div>
+    <span class="badge exp" id="exp-badge" title="experiment">…</span>
+    <span class="pill neutral" id="frozen-pill">loading</span>
+    <span class="spacer"></span>
+    <div class="controls">
+      <label class="switch" title="Poll the API every 5 seconds">
+        <input type="checkbox" id="live-toggle" checked>
+        <span class="track"></span>
+        <span><span class="dot live" id="live-dot"></span> Live</span>
+      </label>
+      <span class="updated" id="updated-ago">waiting…</span>
+      <button class="btn" id="refresh-btn" title="Refresh now">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5V6H10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        Refresh
+      </button>
+    </div>
+  </header>
+
+  <div class="error-banner" id="error-banner"></div>
+
+  <main>
+    <section class="kpis" id="kpis" aria-label="Key metrics"></section>
+
+    <div class="layout">
+      <aside class="rail">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Islands</h2>
+            <span class="hint" id="island-count">—</span>
+          </div>
+          <div class="panel-body">
+            <button class="island-all" id="all-islands" type="button">
+              <span aria-hidden="true">◈</span> All Islands
+            </button>
+            <div class="rail-scroll" id="islands">
+              <div class="empty">Loading islands…</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Live activity</h2>
+            <span class="hint"><span class="dot live"></span> feed</span>
+          </div>
+          <div class="feed" id="feed">
+            <div class="empty">Waiting for events…</div>
+          </div>
+        </section>
+      </aside>
+
+      <section class="workspace">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Equity curves</h2>
+            <span class="hint" id="chart-sub">—</span>
+          </div>
+          <div class="chart-wrap" id="chart-wrap">
+            <svg class="chart" id="chart" viewBox="0 0 960 360" role="img" aria-label="Equity curves"></svg>
+            <div class="chart-empty" id="chart-empty" style="display:none">No return series yet.<br>Run a mining sweep to populate the registry.</div>
+            <div class="tooltip" id="tooltip"></div>
+          </div>
+          <div class="legend" id="legend"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Trials</h2>
+            <span class="hint" id="trial-count">—</span>
+          </div>
+          <div class="table-wrap">
+            <table class="trials">
+              <thead id="trials-head"></thead>
+              <tbody id="trials-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <div id="detail"></div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const PALETTE = ["#60a5fa", "#34d399", "#fbbf24", "#a78bfa", "#fb7185", "#22d3ee", "#f472b6", "#a3e635", "#fb923c", "#38bdf8"];
+  const REFRESH_MS = 5000;
+  const CLONE_THRESHOLD = 0.85;
+
+  const state = {
+    overview: null,
+    trials: [],
+    curves: [],
+    feed: [],
+    detail: null,
+    island: null,
+    agent: null,
+    selected: null,
+    sortKey: "created_at",
+    sortDir: "desc",
+    expanded: new Set(),
+    live: true,
+    loading: false,
+    lastUpdated: null,
+    error: null,
+    codeOpen: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  // ---------- formatting ----------
+  const esc = (value) => String(value == null ? "" : value)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+  const isNum = (value) => typeof value === "number" && isFinite(value);
+  const num = (value, digits = 2) => isNum(value) ? value.toFixed(digits) : "—";
+  const pct = (value, digits = 1) => isNum(value) ? (value * 100).toFixed(digits) + "%" : "—";
+  const signedPct = (value, digits = 1) => isNum(value)
+    ? (value > 0 ? "+" : "") + (value * 100).toFixed(digits) + "%" : "—";
+  const signClass = (value) => !isNum(value) ? "muted" : value > 0 ? "pos" : value < 0 ? "neg" : "muted";
+
+  function dateLabel(value, withTime = false) {
+    if (!value) return "—";
+    const d = new Date(value);
+    if (isNaN(d.getTime())) return String(value).slice(0, 10);
+    const pad = (n) => String(n).padStart(2, "0");
+    const base = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    return withTime ? base + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) : base;
+  }
+
+  function timeLabel(value) {
+    if (!value) return "";
+    const d = new Date(value);
+    if (isNaN(d.getTime())) return String(value).slice(11, 16);
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  function trim(text, length) {
+    const s = String(text == null ? "" : text);
+    return s.length > length ? s.slice(0, length - 1) + "…" : s;
+  }
+
+  const gatePill = (passed) => passed === true
+    ? '<span class="pill ok">PASS</span>'
+    : passed === false
+      ? '<span class="pill bad">FAIL</span>'
+      : '<span class="pill neutral">UNVERIFIED</span>';
+
+  function livePill(status) {
+    const s = String(status || "offline").toLowerCase();
+    if (s === "live" || s === "mining" || s === "verifying" || s === "running" || s === "active") {
+      return '<span class="pill live"><span class="dot live"></span>' + esc(s) + "</span>";
+    }
+    return '<span class="pill idle"><span class="dot"></span>' + esc(s) + "</span>";
+  }
+
+  // ---------- network ----------
+  async function getJSON(url) {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error(url + " → HTTP " + response.status);
+    return response.json();
+  }
+
+  function setError(message) {
+    state.error = message || null;
+    const banner = $("error-banner");
+    if (message) {
+      banner.textContent = "Dashboard API error: " + message + " — showing the last successful snapshot.";
+      banner.classList.add("show");
+    } else {
+      banner.classList.remove("show");
+    }
+  }
+
+  function setRefreshing(isRefreshing) {
+    $("refresh-btn").classList.toggle("spinning", isRefreshing);
+  }
+
+  // ---------- filtering ----------
+  function filteredTrials() {
+    return state.trials.filter((t) =>
+      (!state.island || t.island === state.island) &&
+      (!state.agent || t.agent === state.agent)
+    );
+  }
+
+  function sortedTrials() {
+    const list = filteredTrials().slice();
+    const key = state.sortKey;
+    const dir = state.sortDir === "asc" ? 1 : -1;
+    list.sort((a, b) => {
+      const av = key === "created_at" ? (a.created_at || "") : a[key];
+      const bv = key === "created_at" ? (b.created_at || "") : b[key];
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      let cmp;
+      if (typeof av === "string" || typeof bv === "string") cmp = String(av).localeCompare(String(bv));
+      else cmp = av - bv;
+      return cmp * dir;
+    });
+    return list;
+  }
+
+  function pickBest(list) {
+    if (!list.length) return null;
+    return list.slice().sort((a, b) => {
+      const ap = a.overall_passed === true ? 1 : 0;
+      const bp = b.overall_passed === true ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      const av = isNum(a.base_sharpe) ? a.base_sharpe : (isNum(a.tier1_sharpe) ? a.tier1_sharpe : -1e9);
+      const bv = isNum(b.base_sharpe) ? b.base_sharpe : (isNum(b.tier1_sharpe) ? b.tier1_sharpe : -1e9);
+      if (av !== bv) return bv - av;
+      return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+    })[0];
+  }
+
+  // ---------- data loading ----------
+  async function loadData() {
+    if (state.loading) return;
+    state.loading = true;
+    setRefreshing(true);
+    try {
+      const islandQS = state.island ? "?island=" + encodeURIComponent(state.island) : "";
+      const feedQS = "?limit=80" + (state.island ? "&island=" + encodeURIComponent(state.island) : "");
+      const curveQS = "?limit=10" + (state.island ? "&island=" + encodeURIComponent(state.island) : "");
+      const [overview, trials, curves, feed] = await Promise.all([
+        getJSON("/api/overview"),
+        getJSON("/api/trials" + islandQS),
+        getJSON("/api/curves" + curveQS),
+        getJSON("/api/feed" + feedQS),
+      ]);
+      state.overview = overview;
+      state.trials = Array.isArray(trials) ? trials : [];
+      state.curves = Array.isArray(curves) ? curves : [];
+      state.feed = Array.isArray(feed) ? feed : [];
+      state.lastUpdated = Date.now();
+      setError(null);
+
+      const visible = filteredTrials();
+      if (!state.selected || !visible.some((t) => t.trial_id === state.selected)) {
+        const best = pickBest(visible);
+        state.selected = best ? best.trial_id : null;
+        state.detail = null;
+        state.codeOpen = false;
+      }
+      if (state.selected) {
+        try {
+          state.detail = await getJSON("/api/trial/" + encodeURIComponent(state.selected));
+        } catch (error) {
+          state.detail = null;
+          setError(String(error.message || error));
+        }
+      } else {
+        state.detail = null;
+      }
+      renderAll();
+    } catch (error) {
+      setError(String(error.message || error));
+      if (!state.overview) renderAll();
+    } finally {
+      state.loading = false;
+      setRefreshing(false);
+    }
+  }
+
+  // ---------- filters ----------
+  function setFilter(island, agent) {
+    const same = state.island === (island || null) && state.agent === (agent || null);
+    if (same) {
+      state.island = null;
+      state.agent = null;
+    } else {
+      state.island = island || null;
+      state.agent = agent || null;
+    }
+    if (state.island) state.expanded.add(state.island);
+    state.detail = null;
+    state.codeOpen = false;
+    renderIslands();
+    renderTable();
+    loadData();
+  }
+
+  // ---------- header + KPIs ----------
+  function renderHeader() {
+    const overview = state.overview;
+    $("exp-badge").textContent = overview ? overview.experiment_id : "—";
+    const frozen = $("frozen-pill");
+    if (!overview) {
+      frozen.className = "pill neutral";
+      frozen.textContent = "loading";
+    } else if (overview.frozen) {
+      frozen.className = "pill warn";
+      frozen.textContent = "Frozen · holdout sealed";
+    } else {
+      frozen.className = "pill ok";
+      frozen.textContent = "Active · mining open";
+    }
+    $("live-dot").className = "dot " + (state.live ? "live" : "idle");
+  }
+
+  function renderKpis() {
+    const o = state.overview || {};
+    const islands = o.islands || [];
+    const now = Date.now();
+    const active = islands.filter((island) => {
+      const status = String(island.live_status || "").toLowerCase();
+      if (["live", "mining", "verifying", "running", "active"].includes(status)) return true;
+      const last = island.last_active ? new Date(island.last_active).getTime() : 0;
+      return last && now - last < 30 * 60 * 1000;
+    }).length;
+    const pboClass = isNum(o.pbo) ? (o.pbo > 0.5 ? "bad" : o.pbo > 0.25 ? "warn" : "ok") : "";
+    const sharpeClass = isNum(o.best_verified_base_sharpe) ? (o.best_verified_base_sharpe > 1 ? "ok" : "warn") : "";
+    const cards = [
+      { label: "Total Trials", value: num(o.n_trials, 0), sub: (isNum(o.n_verified) ? o.n_verified : 0) + " verified" },
+      { label: "Effective Trials", value: num(o.n_eff, 2), sub: "ONC N<sub>eff</sub>" },
+      { label: "CSCV PBO", value: isNum(o.pbo) ? num(o.pbo, 3) : "—", sub: "overfitting probability", cls: pboClass },
+      { label: "Verified Passes", value: num(o.n_verified_passed, 0), sub: "of " + num(o.n_verified, 0) + " verified", cls: isNum(o.n_verified_passed) && o.n_verified_passed > 0 ? "ok" : "" },
+      { label: "Best T2 Base Sharpe", value: num(o.best_verified_base_sharpe, 2), sub: "cost-adjusted, verified", cls: sharpeClass },
+      { label: "Active Islands", value: num(active, 0), sub: islands.length + " total", cls: active > 0 ? "ok" : "" },
+    ];
+    $("kpis").innerHTML = cards.map((card) =>
+      '<article class="kpi">' +
+        '<div class="kpi-label">' + esc(card.label) + "</div>" +
+        '<div class="kpi-value ' + (card.cls || "") + '">' + card.value + "</div>" +
+        '<div class="kpi-sub">' + card.sub + "</div>" +
+      "</article>"
+    ).join("");
+  }
+
+  // ---------- islands ----------
+  function renderIslands() {
+    const o = state.overview;
+    const islands = (o && o.islands) || [];
+    $("island-count").textContent = islands.length + (islands.length === 1 ? " island" : " islands");
+    $("all-islands").classList.toggle("active", !state.island);
+
+    if (!islands.length) {
+      $("islands").innerHTML = '<div class="empty">No islands yet.<br>Trials group here by <span class="mono">metadata.island</span>.</div>';
+      return;
+    }
+
+    $("islands").innerHTML = islands.map((island) => {
+      const isActive = state.island === island.island;
+      const isOpen = state.expanded.has(island.island) || isActive;
+      const agents = (island.agents || []).slice().sort((a, b) => {
+        const av = isNum(a.best_sharpe) ? a.best_sharpe : -1e9;
+        const bv = isNum(b.best_sharpe) ? b.best_sharpe : -1e9;
+        return bv - av;
+      });
+      const status = String(island.live_status || "offline");
+      const live = ["live", "mining", "verifying", "running", "active"].includes(status.toLowerCase());
+      const agentHTML = agents.map((agent) => {
+        const agentActive = isActive && state.agent === agent.agent;
+        return '<button type="button" class="agent' + (agentActive ? " active" : "") + '" data-agent="' + esc(agent.agent) + '">' +
+          '<span class="agent-top">' +
+            '<span class="agent-name">' + esc(agent.agent) + "</span>" +
+            (agent.n_passed > 0 ? '<span class="pill ok">' + agent.n_passed + "✓</span>" : "") +
+            '<span class="agent-stats">' + agent.n_trials + "t · " + num(agent.best_sharpe, 2) + "</span>" +
+            '<span class="dot ' + (["live", "mining", "verifying", "running", "active"].includes(String(agent.live_status || "").toLowerCase()) ? "live" : "") + '"></span>' +
+          "</span>" +
+          (agent.latest_hypothesis ? '<span class="agent-hyp">' + esc(trim(agent.latest_hypothesis, 110)) + "</span>" : "") +
+        "</button>";
+      }).join("");
+      return '<div class="island' + (isActive ? " active" : "") + (isOpen ? " open" : "") + '" data-island="' + esc(island.island) + '">' +
+        '<button type="button" class="island-head" data-island-toggle="' + esc(island.island) + '">' +
+          '<span class="dot ' + (live ? "live" : "") + '"></span>' +
+          '<span class="island-name">' + esc(island.island) + "</span>" +
+          '<span class="pill ' + (live ? "live" : "neutral") + '">' + esc(status) + "</span>" +
+          '<span class="chev">▸</span>' +
+        "</button>" +
+        '<div class="island-meta">' +
+          "<span>" + island.n_trials + (island.n_trials === 1 ? " trial" : " trials") + "</span>" +
+          "<span>" + island.n_verified + " verified</span>" +
+          "<span>best " + num(island.best_sharpe, 2) + "</span>" +
+        "</div>" +
+        (isOpen ? '<div class="agents">' + (agentHTML || '<div class="empty">No agents yet.</div>') + "</div>" : "") +
+      "</div>";
+    }).join("");
+  }
+
+  // ---------- feed ----------
+  function renderFeed() {
+    const feed = state.feed || [];
+    if (!feed.length) {
+      $("feed").innerHTML = '<div class="empty">No activity yet.<br>Events appear as agents mine and verify.</div>';
+      return;
+    }
+    const kindClass = (kind) => {
+      const k = String(kind || "").toLowerCase();
+      if (k.includes("pass")) return "ok";
+      if (k.includes("fail")) return "bad";
+      if (k === "mined") return "info";
+      if (k === "heartbeat") return "live";
+      if (k === "holdout") return "warn";
+      return "neutral";
+    };
+    $("feed").innerHTML = feed.slice(0, 40).map((event) => {
+      const cls = kindClass(event.kind);
+      const sub = [event.strategy_name, event.island, event.agent].filter(Boolean).join(" · ");
+      return '<div class="feed-item">' +
+        '<div class="feed-time" title="' + esc(event.timestamp || "") + '">' + esc(timeLabel(event.timestamp)) + "</div>" +
+        '<div class="feed-main">' +
+          '<div class="feed-top"><span class="feed-kind ' + cls + '">' + esc(event.kind) + "</span>" +
+            (isNum(event.sharpe) ? '<span class="feed-sub">sharpe ' + num(event.sharpe, 2) + "</span>" : "") +
+          "</div>" +
+          '<div class="feed-msg" title="' + esc(event.message || "") + '">' + esc(event.message || "") + "</div>" +
+          (sub ? '<div class="feed-sub">' + esc(sub) + "</div>" : "") +
+        "</div>" +
+      "</div>";
+    }).join("");
+  }
+
+  // ---------- chart ----------
+  function renderChart() {
+    const svg = $("chart");
+    const curves = state.curves || [];
+    const curvesWithPoints = curves.filter((c) => Array.isArray(c.points) && c.points.length);
+    $("chart-sub").textContent = curvesWithPoints.length
+      ? curvesWithPoints.length + " series · " + (state.island || "all islands")
+      : "—";
+    $("chart-empty").style.display = curvesWithPoints.length ? "none" : "grid";
+    const legend = $("legend");
+
+    if (!curvesWithPoints.length) {
+      svg.innerHTML = "";
+      legend.innerHTML = "";
+      return;
+    }
+
+    const W = 960, H = 360;
+    const pad = { left: 62, right: 24, top: 18, bottom: 34 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    const dates = Array.from(new Set(curvesWithPoints.flatMap((c) => c.points.map((p) => p.date)))).sort();
+    const dateIndex = new Map(dates.map((date, index) => [date, index]));
+    const series = curvesWithPoints.map((curve, index) => {
+      const points = curve.points.filter((p) => dateIndex.has(p.date));
+      const rets = points.map((p) => p.equity - 1);
+      return {
+        curve,
+        color: PALETTE[index % PALETTE.length],
+        points,
+        min: rets.length ? Math.min(...rets) : 0,
+        max: rets.length ? Math.max(...rets) : 0,
+      };
+    });
+
+    let lo = Math.min(...series.map((s) => s.min));
+    let hi = Math.max(...series.map((s) => s.max));
+    if (!isFinite(lo) || !isFinite(hi)) { lo = 0; hi = 0; }
+    if (hi - lo < 0.02) { const mid = (hi + lo) / 2; lo = mid - 0.02; hi = mid + 0.02; }
+    const padY = (hi - lo) * 0.08;
+    lo -= padY; hi += padY;
+
+    const xFor = (index) => pad.left + (dates.length <= 1 ? plotW / 2 : (index / (dates.length - 1)) * plotW);
+    const yFor = (value) => pad.top + plotH - ((value - lo) / (hi - lo)) * plotH;
+    const pctLabel = (value) => (value * 100).toFixed(0) + "%";
+
+    const parts = [];
+    // horizontal grid + y labels
+    for (let i = 0; i <= 4; i++) {
+      const value = lo + ((hi - lo) * i) / 4;
+      const y = yFor(value);
+      parts.push('<line class="grid-line" x1="' + pad.left + '" y1="' + y.toFixed(1) + '" x2="' + (W - pad.right) + '" y2="' + y.toFixed(1) + '"/>');
+      parts.push('<text class="axis-text" x="' + (pad.left - 9) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end">' + pctLabel(value) + "</text>");
+    }
+    // x labels
+    const ticks = Math.min(6, dates.length);
+    for (let i = 0; i < ticks; i++) {
+      const index = Math.round((i / Math.max(ticks - 1, 1)) * (dates.length - 1));
+      const x = xFor(index);
+      parts.push('<line class="grid-line" x1="' + x.toFixed(1) + '" y1="' + pad.top + '" x2="' + x.toFixed(1) + '" y2="' + (pad.top + plotH) + '" opacity="0.4"/>');
+      parts.push('<text class="axis-text" x="' + x.toFixed(1) + '" y="' + (H - 12) + '" text-anchor="middle">' + esc(dates[index].slice(0, 7)) + "</text>");
+    }
+
+    const selectedId = state.selected;
+    const hasSelection = series.some((s) => s.curve.trial_id === selectedId);
+
+    series.forEach((s) => {
+      if (!s.points.length) return;
+      let path = "";
+      let prevIndex = -2;
+      s.points.forEach((point) => {
+        const index = dateIndex.get(point.date);
+        if (index === undefined) return;
+        const x = xFor(index), y = yFor(point.equity - 1);
+        path += (index === prevIndex + 1 ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1) + " ";
+        prevIndex = index;
+      });
+      const isSelected = s.curve.trial_id === selectedId;
+      const dim = hasSelection && !isSelected;
+      const width = isSelected ? 2.7 : 1.7;
+      const opacity = dim ? 0.32 : 1;
+      const title = s.curve.strategy_name + " · " + num(s.curve.sharpe, 2);
+      parts.push('<path class="series-line" d="' + path.trim() + '" stroke="' + s.color + '" stroke-width="' + width + '" opacity="' + opacity + '"><title>' + esc(title) + "</title></path>");
+      parts.push('<path class="series-hit" d="' + path.trim() + '" data-trial="' + esc(s.curve.trial_id) + '"></path>');
+    });
+
+    parts.push('<line class="crosshair" id="crosshair" x1="0" y1="' + pad.top + '" x2="0" y2="' + (pad.top + plotH) + '"/>');
+    parts.push('<g id="hover-dots"></g>');
+    parts.push('<rect id="hover-area" x="' + pad.left + '" y="' + pad.top + '" width="' + plotW + '" height="' + plotH + '" fill="transparent" style="cursor:crosshair"/>');
+    svg.innerHTML = parts.join("");
+
+    // legend
+    legend.innerHTML = series.map((s) => {
+      const active = s.curve.trial_id === selectedId;
+      return '<button type="button" class="legend-item' + (active ? " active" : "") + '" data-trial="' + esc(s.curve.trial_id) + '">' +
+        '<span class="legend-swatch" style="background:' + s.color + '"></span>' +
+        '<span>' + esc(s.curve.strategy_name || s.curve.trial_id) + "</span>" +
+        '<span class="legend-sharpe">' + num(s.curve.sharpe, 2) + "</span>" +
+      "</button>";
+    }).join("");
+
+    // interactions
+    svg.querySelectorAll(".series-hit").forEach((node) => {
+      node.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const trialId = node.getAttribute("data-trial");
+        if (trialId) selectTrial(trialId);
+      });
+    });
+    legend.querySelectorAll(".legend-item").forEach((node) => {
+      node.addEventListener("click", () => {
+        const trialId = node.getAttribute("data-trial");
+        if (trialId) selectTrial(trialId);
+      });
+    });
+
+    const tooltip = $("tooltip");
+    const crosshair = $("crosshair");
+    const dotsGroup = $("hover-dots");
+    const area = $("hover-area");
+    const svgNS = "http://www.w3.org/2000/svg";
+
+    series.forEach((s) => {
+      const dot = document.createElementNS(svgNS, "circle");
+      dot.setAttribute("r", "3.5");
+      dot.setAttribute("fill", s.color);
+      dot.setAttribute("stroke", "#08111a");
+      dot.setAttribute("stroke-width", "1.5");
+      dot.setAttribute("class", "hover-dot");
+      dot.dataset.trial = s.curve.trial_id;
+      dotsGroup.appendChild(dot);
+    });
+
+    let hoverIndex = -1;
+    function hideHover() {
+      tooltip.style.opacity = "0";
+      crosshair.style.opacity = "0";
+      dotsGroup.querySelectorAll(".hover-dot").forEach((dot) => { dot.style.opacity = "0"; });
+    }
+    function moveHover(event) {
+      const rect = svg.getBoundingClientRect();
+      const scaleX = W / rect.width;
+      const x = (event.clientX - rect.left) * scaleX;
+      const ratio = (x - pad.left) / plotW;
+      if (ratio < -0.02 || ratio > 1.02 || !dates.length) { hideHover(); return; }
+      const index = Math.max(0, Math.min(dates.length - 1, Math.round(ratio * (dates.length - 1))));
+      hoverIndex = index;
+      const date = dates[index];
+      const cx = xFor(index);
+      crosshair.setAttribute("x1", cx.toFixed(1));
+      crosshair.setAttribute("x2", cx.toFixed(1));
+      crosshair.style.opacity = "1";
+
+      const rows = [];
+      dotsGroup.querySelectorAll(".hover-dot").forEach((dot) => {
+        const s = series.find((item) => item.curve.trial_id === dot.dataset.trial);
+        const point = s && s.points.find((p) => p.date === date);
+        if (!s || !point) { dot.style.opacity = "0"; return; }
+        dot.setAttribute("cx", cx.toFixed(1));
+        dot.setAttribute("cy", yFor(point.equity - 1).toFixed(1));
+        dot.style.opacity = "1";
+        rows.push({ s, point });
+      });
+      rows.sort((a, b) => (b.point.equity - a.point.equity));
+      if (!rows.length) { tooltip.style.opacity = "0"; return; }
+
+      tooltip.innerHTML =
+        '<div class="tt-date">' + esc(date) + "</div>" +
+        rows.map(({ s, point }) => {
+          const ret = point.equity - 1;
+          const color = ret > 0 ? "#34d399" : ret < 0 ? "#fb7185" : "#b6c2d2";
+          return '<div class="tt-row">' +
+            '<span class="tt-swatch" style="background:' + s.color + '"></span>' +
+            '<span class="tt-name">' + esc(s.curve.strategy_name || s.curve.trial_id) + "</span>" +
+            '<span class="tt-val" style="color:' + color + '">' + signedPct(ret) + "</span>" +
+          "</div>";
+        }).join("");
+      const wrapRect = $("chart-wrap").getBoundingClientRect();
+      const left = event.clientX - wrapRect.left;
+      const top = event.clientY - wrapRect.top;
+      tooltip.style.opacity = "1";
+      const ttWidth = tooltip.offsetWidth || 220;
+      tooltip.style.left = Math.min(Math.max(left + 16, 8), wrapRect.width - ttWidth - 8) + "px";
+      tooltip.style.top = Math.max(top - 20, 6) + "px";
+    }
+
+    area.addEventListener("mousemove", moveHover);
+    area.addEventListener("mouseleave", hideHover);
+    area.addEventListener("click", (event) => {
+      if (hoverIndex < 0) return;
+      const date = dates[hoverIndex];
+      const rect = svg.getBoundingClientRect();
+      const scaleY = H / rect.height;
+      const clickY = (event.clientY - rect.top) * scaleY;
+      let best = null, bestDistance = Infinity;
+      series.forEach((s) => {
+        const point = s.points.find((p) => p.date === date);
+        if (!point) return;
+        const distance = Math.abs(yFor(point.equity - 1) - clickY);
+        if (distance < bestDistance) { bestDistance = distance; best = s.curve.trial_id; }
+      });
+      if (best) selectTrial(best);
+    });
+  }
+
+  // ---------- table ----------
+  const COLUMNS = [
+    { key: "strategy_name", label: "Strategy", sortable: true },
+    { key: "created_at", label: "Created", sortable: true },
+    { key: "island", label: "Island / Agent", sortable: false },
+    { key: "tier1_sharpe", label: "T1 Sharpe", sortable: true },
+    { key: "base_sharpe", label: "T2 Base Sharpe", sortable: true },
+    { key: "trimmed_sharpe", label: "Trimmed Sharpe", sortable: true },
+    { key: "tier1_turnover", label: "Turnover", sortable: true },
+    { key: "max_corr_with_existing", label: "Novelty", sortable: false },
+    { key: "overall_passed", label: "Gates", sortable: false },
+  ];
+
+  function renderTable() {
+    const head = $("trials-head");
+    head.innerHTML = "<tr>" + COLUMNS.map((col) => {
+      const arrow = state.sortKey === col.key ? "<span class=\"arrow\">" + (state.sortDir === "asc" ? "▲" : "▼") + "</span>" : "";
+      return '<th class="' + (col.sortable ? "sortable" : "") + '" data-sort="' + (col.sortable ? col.key : "") + '">' + esc(col.label) + arrow + "</th>";
+    }).join("") + "</tr>";
+
+    head.querySelectorAll("th[data-sort]").forEach((th) => {
+      const key = th.getAttribute("data-sort");
+      if (!key) return;
+      th.addEventListener("click", () => {
+        if (state.sortKey === key) state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
+        else { state.sortKey = key; state.sortDir = "desc"; }
+        renderTable();
+      });
+    });
+
+    const rows = sortedTrials();
+    $("trial-count").textContent = rows.length + (rows.length === 1 ? " trial" : " trials") +
+      (state.island ? " · " + state.island : "") + (state.agent ? " / " + state.agent : "");
+
+    if (!rows.length) {
+      $("trials-body").innerHTML = '<tr class="empty-row"><td colspan="' + COLUMNS.length + '">No trials match this filter yet.</td></tr>';
+      return;
+    }
+
+    $("trials-body").innerHTML = rows.map((trial) => {
+      const corr = trial.max_corr_with_existing;
+      const novelty = isNum(corr)
+        ? '<span class="num ' + (corr >= CLONE_THRESHOLD ? "neg" : corr >= 0.6 ? "" : "pos") + '">' + num(corr, 2) + "</span>" +
+          (trial.is_clone_warning ? '<span class="clone">CLONE</span>' : "")
+        : '<span class="muted">—</span>';
+      return '<tr data-id="' + esc(trial.trial_id) + '" class="' + (state.selected === trial.trial_id ? "selected" : "") + '">' +
+        '<td><div class="cell-stack"><span class="strong">' + esc(trial.strategy_name || trial.trial_id) + '</span><span class="mini">' + esc(trial.family || trial.tier || "") + "</span></div></td>" +
+        '<td><span class="num muted">' + esc(dateLabel(trial.created_at)) + "</span></td>" +
+        '<td><span class="tag island">' + esc(trial.island) + '</span><span class="tag agent">' + esc(trial.agent) + "</span></td>" +
+        '<td class="num ' + signClass(trial.tier1_sharpe) + '">' + num(trial.tier1_sharpe, 2) + "</td>" +
+        '<td class="num ' + signClass(trial.base_sharpe) + '">' + num(trial.base_sharpe, 2) + "</td>" +
+        '<td class="num ' + signClass(trial.trimmed_sharpe) + '">' + num(trial.trimmed_sharpe, 2) + "</td>" +
+        '<td class="num">' + (isNum(trial.tier1_turnover) ? num(trial.tier1_turnover, 1) + "×" : '<span class="muted">—</span>') + "</td>" +
+        "<td>" + novelty + "</td>" +
+        "<td>" + gatePill(trial.overall_passed) + "</td>" +
+      "</tr>";
+    }).join("");
+
+    $("trials-body").querySelectorAll("tr[data-id]").forEach((row) => {
+      row.addEventListener("click", () => selectTrial(row.getAttribute("data-id")));
+    });
+  }
+
+  async function selectTrial(trialId) {
+    if (!trialId || trialId === state.selected) return;
+    state.selected = trialId;
+    state.codeOpen = false;
+    renderTable();
+    renderChart();
+    try {
+      state.detail = await getJSON("/api/trial/" + encodeURIComponent(trialId));
+      renderDetail();
+    } catch (error) {
+      state.detail = null;
+      renderDetail();
+      setError(String(error.message || error));
+    }
+  }
+
+  // ---------- detail ----------
+  function sharpeBar(value, maxAbs) {
+    const magnitude = Math.min(Math.abs(isNum(value) ? value : 0) / (maxAbs || 1), 1) * 100;
+    const color = !isNum(value) ? "#3b4a5c" : value >= 0 ? "#34d399" : "#fb7185";
+    return '<div class="sbar"><span style="width:' + Math.max(magnitude, 2).toFixed(1) + "%;background:" + color + '"></span></div>';
+  }
+
+  function renderDetail() {
+    const detail = state.detail;
+    const host = $("detail");
+    if (!detail) {
+      host.innerHTML = '<section class="panel"><div class="empty">Select a trial to inspect its explanation, verification gates and sandboxed source.</div></section>';
+      return;
+    }
+    const verification = detail.verification;
+    const report = verification || {};
+    const cost = report.cost_regime_metrics || {};
+    const trimmed = report.trimmed_metrics || null;
+    const base = cost.base || null;
+    const params = (detail.strategy && detail.strategy.params) || {};
+    const corr = detail.max_corr_with_existing;
+    const cadenceLabels = { D: "daily", W: "weekly", "2W": "every two weeks", M: "monthly" };
+    let explanation = "A " + (detail.family || "custom") + " strategy";
+    if (detail.rebalance_freq) {
+      explanation += ", rebalanced " + (cadenceLabels[detail.rebalance_freq] || detail.rebalance_freq);
+    }
+    if (detail.top_n != null) explanation += ", holding the top " + detail.top_n + " ranked names";
+    if (detail.weighting) explanation += ", weighted " + detail.weighting;
+    explanation += ".";
+
+    // Cost sensitivity
+    const profileOrder = ["gross", "statutory", "base", "stress"].concat(
+      Object.keys(cost).filter((key) => !["gross", "statutory", "base", "stress"].includes(key))
+    );
+    const maxAbsSharpe = Math.max(0.5, ...profileOrder.map((key) => Math.abs((cost[key] || {}).sharpe || 0)));
+    const costRows = profileOrder.filter((key) => cost[key]).map((key) => {
+      const m = cost[key];
+      return "<tr>" +
+        '<td><span class="tag">' + esc(key) + "</span></td>" +
+        '<td class="' + signClass(m.cagr) + '">' + pct(m.cagr) + "</td>" +
+        '<td class="' + signClass(m.sharpe) + '">' + num(m.sharpe, 2) + "</td>" +
+        '<td class="bar-cell">' + sharpeBar(m.sharpe, maxAbsSharpe) + "</td>" +
+        '<td class="' + signClass(m.max_drawdown) + '">' + pct(m.max_drawdown) + "</td>" +
+        '<td class="num">' + (isNum(m.annual_turnover) ? num(m.annual_turnover, 1) + "×" : "—") + "</td>" +
+      "</tr>";
+    }).join("");
+
+    // Trimmed comparison
+    const trimmedRows = base && trimmed ? [
+      ["CAGR", pct(base.cagr), pct(trimmed.cagr), trimmed.cagr - base.cagr],
+      ["Sharpe", num(base.sharpe, 2), num(trimmed.sharpe, 2), trimmed.sharpe - base.sharpe],
+      ["Profit Factor", num(base.profit_factor, 2), num(trimmed.profit_factor, 2), trimmed.profit_factor - base.profit_factor],
+      ["Win Rate", pct(base.win_rate), pct(trimmed.win_rate), trimmed.win_rate - base.win_rate],
+    ].map((row) => "<tr><td>" + row[0] + '</td><td class="num">' + row[1] + '</td><td class="num">' + row[2] +
+      '</td><td class="num ' + signClass(row[3]) + '">' + (isNum(row[3]) ? (row[3] > 0 ? "+" : "") + (Math.abs(row[3]) < 1 ? (row[3] * 100).toFixed(1) + "pp" : num(row[3], 2)) : "—") + "</td></tr>"
+    ).join("") : '<tr><td colspan="4" class="muted">No trimmed comparison recorded.</td></tr>';
+
+    // Regime split
+    const breakdown = report.regime_breakdown || {};
+    const yearsSource = breakdown.years || {};
+    const years = Object.keys(yearsSource).filter((key) => /^\d{4}$/.test(key)).sort();
+    const yearCards = years.map((year) => {
+      const stats = yearsSource[year] || {};
+      return '<div class="year"><div class="y">' + esc(year) + '</div><div class="ret ' + signClass(stats.total_return) + '">' + signedPct(stats.total_return) +
+        '</div><div class="sh">sharpe ' + num(stats.sharpe, 2) + " · dd " + pct(stats.max_drawdown) + "</div></div>";
+    }).join("");
+    const regimeSource = breakdown.regimes || { bull: breakdown.bull, bear_sideways: breakdown.bear_sideways };
+    const regimeCards = ["bull", "bear_sideways"].filter((key) => regimeSource[key]).map((key) => {
+      const stats = regimeSource[key] || {};
+      const bear = key !== "bull";
+      return '<div class="regime ' + (bear ? "bear" : "bull") + '">' +
+        '<div class="label">' + (bear ? "Bear / sideways" : "Bull") + "</div>" +
+        '<div class="vals"><span class="' + signClass(stats.cagr) + '">' + signedPct(stats.cagr) + "</span>" +
+        '<span class="muted">sharpe ' + num(stats.sharpe, 2) + "</span>" +
+        '<span class="muted">dd ' + pct(stats.max_drawdown) + "</span></div>" +
+      "</div>";
+    }).join("");
+
+    // Gates
+    const gateOrder = report.gate_order || ["causality_perturbation", "trim_top_trades", "execution_delay", "parameter_stability", "dsr", "pbo", "base_cost_sharpe", "min_trades"];
+    const gateMap = new Map((report.gates || []).map((gate) => [gate.name, gate]));
+    const gateRows = gateOrder.map((name) => {
+      const gate = gateMap.get(name);
+      if (!gate) {
+        return '<div class="gate"><span class="g-name">' + esc(name) + '</span><span class="pill neutral">NOT RUN</span><span class="g-sum muted">Not evaluated in this verification run.</span></div>';
+      }
+      const status = String(gate.status || (gate.passed ? "PASS" : "FAIL")).toUpperCase();
+      const cls = status === "PASS" ? "ok" : status === "WARN" ? "warn" : status === "FAIL" ? "bad" : "neutral";
+      return '<div class="gate" title="' + esc(JSON.stringify(gate.details || {})) + '">' +
+        '<span class="g-name">' + esc(name) + "</span>" +
+        '<span class="pill ' + cls + '">' + esc(status) + "</span>" +
+        '<span class="g-sum">' + esc(gate.summary || "") + "</span>" +
+      "</div>";
+    }).join("");
+
+    const code = detail.candidate_source;
+    const codeBlock = code
+      ? '<details class="code-view" id="code-view"' + (state.codeOpen ? " open" : "") + ">" +
+          "<summary>Strategy Python source <span class=\"muted\">· " + code.split("\n").length + " lines</span></summary>" +
+          '<div class="code-actions"><button type="button" class="code-copy" id="copy-code">Copy source</button></div>' +
+          '<pre class="code"><code id="code-body"></code></pre>' +
+        "</details>"
+      : '<div class="code-view"><div class="empty">No candidate source snapshot for this trial.</div></div>';
+
+    const verifiedPill = verification
+      ? (verification.overall_passed ? '<span class="pill ok">VERIFIED PASS</span>' : '<span class="pill bad">VERIFIED FAIL</span>')
+      : '<span class="pill neutral">UNVERIFIED</span>';
+
+    host.innerHTML =
+      '<div class="detail-grid">' +
+        '<div class="detail-col">' +
+          '<section class="panel">' +
+            '<div class="detail-head">' +
+              "<div><h3>" + esc(detail.strategy_name || detail.trial_id) + "</h3>" +
+                '<div class="sub">' + esc(detail.trial_id) + " · " + esc(detail.family || "custom") + "</div></div>" +
+              '<div class="pills">' +
+                '<span class="pill info">' + esc(detail.tier || "tier1") + "</span>" +
+                verifiedPill +
+                (detail.is_clone_warning ? '<span class="pill warn">CLONE RISK</span>' : "") +
+              "</div>" +
+            "</div>" +
+            '<p class="hypothesis">' + (detail.hypothesis ? "“" + esc(detail.hypothesis) + "”" : '<span class="muted">No hypothesis recorded for this trial.</span>') + "</p>" +
+            '<p class="explain">' + esc(explanation) + "</p>" +
+            '<div class="meta-grid">' +
+              '<div class="meta-cell"><div class="k">Family</div><div class="v">' + esc(detail.family || "—") + "</div></div>" +
+              '<div class="meta-cell"><div class="k">Rebalance</div><div class="v">' + esc(detail.rebalance_freq || "—") + "</div></div>" +
+              '<div class="meta-cell"><div class="k">Top-N</div><div class="v">' + esc(detail.top_n == null ? "—" : detail.top_n) + "</div></div>" +
+              '<div class="meta-cell"><div class="k">Weighting</div><div class="v">' + esc(detail.weighting || "—") + "</div></div>" +
+              '<div class="meta-cell"><div class="k">Tier 1 Sharpe</div><div class="v ' + signClass(detail.tier1_sharpe) + '">' + num(detail.tier1_sharpe, 2) + "</div></div>" +
+              '<div class="meta-cell"><div class="k">Tier 1 CAGR</div><div class="v ' + signClass(detail.tier1_cagr) + '">' + pct(detail.tier1_cagr) + "</div></div>" +
+              '<div class="meta-cell"><div class="k">Max Drawdown</div><div class="v ' + signClass(detail.tier1_max_dd) + '">' + pct(detail.tier1_max_dd) + "</div></div>" +
+              '<div class="meta-cell"><div class="k">Trades</div><div class="v">' + esc(detail.num_trades == null ? "—" : detail.num_trades) + "</div></div>" +
+            "</div>" +
+            '<div class="novelty">' +
+              "<span>Novelty · max corr vs prior</span>" +
+              '<span class="bar"><span style="width:' + (isNum(corr) ? Math.min(Math.max(corr, 0), 1) * 100 : 0).toFixed(1) + "%;background:" + (isNum(corr) && corr >= CLONE_THRESHOLD ? "#fb7185" : isNum(corr) && corr >= 0.6 ? "#fbbf24" : "#34d399") + '"></span></span>' +
+              '<span class="num">' + num(corr, 2) + "</span>" +
+              (detail.most_similar_trial_id ? '<span class="muted">vs ' + esc(detail.most_similar_trial_id) + "</span>" : "") +
+            "</div>" +
+            '<pre class="params">' + esc(JSON.stringify(params, null, 2)) + "</pre>" +
+          "</section>" +
+
+          '<section class="panel">' +
+            '<div class="card-title"><h4>Cost sensitivity</h4><span class="hint">sharpe by cost regime</span></div>' +
+            (costRows
+              ? '<div class="card-body"><table class="mini"><thead><tr><th>Profile</th><th>CAGR</th><th>Sharpe</th><th></th><th>MaxDD</th><th>Turnover</th></tr></thead><tbody>' + costRows + "</tbody></table></div>"
+              : '<div class="empty">No cost-regime metrics recorded.</div>') +
+          "</section>" +
+
+          '<section class="panel">' +
+            '<div class="card-title"><h4>Top-5% best trades trimmed</h4><span class="hint">fragility check</span></div>' +
+            '<div class="card-body"><table class="mini"><thead><tr><th>Metric</th><th>Base (full)</th><th>Trimmed</th><th>Δ</th></tr></thead><tbody>' + trimmedRows + "</tbody></table></div>" +
+          "</section>" +
+        "</div>" +
+
+        '<div class="detail-col">' +
+          '<section class="panel">' +
+            '<div class="card-title"><h4>Regime breakdown</h4><span class="hint">year + market regime</span></div>' +
+            '<div class="card-body">' +
+              (yearCards ? '<div class="years">' + yearCards + "</div>" : '<div class="muted" style="font-size:11.5px">No year-by-year data.</div>') +
+              (regimeCards ? '<div class="regimes">' + regimeCards + "</div>" : "") +
+            "</div>" +
+          "</section>" +
+
+          '<section class="panel">' +
+            '<div class="card-title"><h4>Gate checklist</h4><span class="hint">' +
+              (verification ? (report.gates || []).filter((g) => g.passed).length + "/" + (report.gates || []).length + " passed" : "not verified") +
+            "</span></div>" +
+            '<div class="gate-list">' + gateRows + "</div>" +
+            codeBlock +
+          "</section>" +
+        "</div>" +
+      "</div>";
+
+    const codeEl = $("code-body");
+    if (codeEl && code) codeEl.textContent = code;
+    const details = $("code-view");
+    if (details) {
+      details.addEventListener("toggle", () => { state.codeOpen = details.open; });
+    }
+    const copy = $("copy-code");
+    if (copy && code) {
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(code);
+          copy.textContent = "Copied ✓";
+          setTimeout(() => { copy.textContent = "Copy source"; }, 1600);
+        } catch (error) {
+          copy.textContent = "Copy failed";
+        }
+      });
+    }
+  }
+
+  // ---------- render orchestration ----------
+  function renderAll() {
+    renderHeader();
+    renderKpis();
+    renderIslands();
+    renderFeed();
+    renderChart();
+    renderTable();
+    renderDetail();
+  }
+
+  function renderUpdated() {
+    if (!state.lastUpdated) { $("updated-ago").textContent = "waiting…"; return; }
+    const seconds = Math.max(0, Math.round((Date.now() - state.lastUpdated) / 1000));
+    $("updated-ago").textContent = seconds < 1 ? "updated just now" : "updated " + seconds + "s ago";
+  }
+
+  // ---------- wiring ----------
+  $("all-islands").addEventListener("click", () => {
+    state.island = null;
+    state.agent = null;
+    state.detail = null;
+    state.codeOpen = false;
+    renderIslands();
+    renderTable();
+    loadData();
+  });
+
+  $("islands").addEventListener("click", (event) => {
+    const agentButton = event.target.closest("[data-agent]");
+    if (agentButton) {
+      const card = agentButton.closest("[data-island]");
+      const island = card ? card.getAttribute("data-island") : state.island;
+      setFilter(island, agentButton.getAttribute("data-agent"));
+      return;
+    }
+    const head = event.target.closest("[data-island-toggle]");
+    if (head) {
+      setFilter(head.getAttribute("data-island-toggle"), null);
+    }
+  });
+
+  $("refresh-btn").addEventListener("click", () => loadData());
+
+  $("live-toggle").addEventListener("change", (event) => {
+    state.live = event.target.checked;
+    renderHeader();
+    if (state.live) loadData();
+  });
+
+  setInterval(() => {
+    renderUpdated();
+    if (state.live && !document.hidden && !state.loading) loadData();
+  }, REFRESH_MS);
+
+  setInterval(renderUpdated, 1000);
+
+  loadData();
+})();
+</script>
+</body>
+</html>
