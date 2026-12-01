@@ -346,7 +346,7 @@
     <span class="pill neutral" id="frozen-pill">loading</span>
     <span class="spacer"></span>
     <div class="controls">
-      <label class="switch" title="Poll the API every 5 seconds">
+      <label class="switch" title="Poll the API every 30 seconds">
         <input type="checkbox" id="live-toggle" checked>
         <span class="track"></span>
         <span><span class="dot live" id="live-dot"></span> Live</span>
@@ -432,7 +432,7 @@
   "use strict";
 
   const PALETTE = ["#60a5fa", "#34d399", "#fbbf24", "#a78bfa", "#fb7185", "#22d3ee", "#f472b6", "#a3e635", "#fb923c", "#38bdf8"];
-  const REFRESH_MS = 5000;
+  const REFRESH_MS = 30000;
   const CLONE_THRESHOLD = 0.85;
 
   const state = {
