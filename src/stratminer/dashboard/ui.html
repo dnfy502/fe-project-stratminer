@@ -702,14 +702,18 @@
       const live = ["live", "mining", "verifying", "running", "active"].includes(status.toLowerCase());
       const agentHTML = agents.map((agent) => {
         const agentActive = isActive && state.agent === agent.agent;
+        const stepBadge = agent.step != null
+          ? "step " + agent.step + (agent.max_steps != null ? "/" + agent.max_steps : "") + " · "
+          : "";
+        const subText = agent.current_action || agent.latest_hypothesis || "";
         return '<button type="button" class="agent' + (agentActive ? " active" : "") + '" data-agent="' + esc(agent.agent) + '">' +
           '<span class="agent-top">' +
             '<span class="agent-name">' + esc(agent.agent) + "</span>" +
             (agent.n_passed > 0 ? '<span class="pill ok">' + agent.n_passed + "✓</span>" : "") +
-            '<span class="agent-stats">' + agent.n_trials + "t · " + num(agent.best_sharpe, 2) + "</span>" +
+            '<span class="agent-stats">' + stepBadge + agent.n_trials + "t · " + num(agent.best_sharpe, 2) + "</span>" +
             '<span class="dot ' + (["live", "mining", "verifying", "running", "active"].includes(String(agent.live_status || "").toLowerCase()) ? "live" : "") + '"></span>' +
           "</span>" +
-          (agent.latest_hypothesis ? '<span class="agent-hyp">' + esc(trim(agent.latest_hypothesis, 110)) + "</span>" : "") +
+          (subText ? '<span class="agent-hyp">' + esc(trim(subText, 110)) + "</span>" : "") +
         "</button>";
       }).join("");
       return '<div class="island' + (isActive ? " active" : "") + (isOpen ? " open" : "") + '" data-island="' + esc(island.island) + '">' +

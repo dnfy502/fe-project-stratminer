@@ -308,7 +308,7 @@ class DashboardDataProvider:
                 fresh = False
                 if parsed is not None:
                     age = (datetime.now(UTC) - parsed).total_seconds()
-                    fresh = 0 <= age <= _HEARTBEAT_FRESH_SECONDS
+                    fresh = -60 <= age <= _HEARTBEAT_FRESH_SECONDS
                 status = str(record.get("status") or "").strip()
                 heartbeats.append(
                     {
@@ -316,6 +316,7 @@ class DashboardDataProvider:
                         "agent": str(record.get("agent") or "default"),
                         "status": status,
                         "step": record.get("step"),
+                        "max_steps": record.get("max_steps"),
                         "current_action": record.get("current_action"),
                         "updated_at": updated_at,
                         "fresh": fresh,
@@ -325,18 +326,22 @@ class DashboardDataProvider:
         return heartbeats
 
     @staticmethod
-    def _live_status(island: str, agent: str | None, heartbeats: list[dict[str, Any]]) -> str:
-        exact: dict[str, Any] | None = None
+    def _matching_heartbeat(
+        island: str, agent: str | None, heartbeats: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
         island_level: dict[str, Any] | None = None
         for heartbeat in heartbeats:
             if heartbeat["island"] != island:
                 continue
             if agent is not None and heartbeat["agent"] == agent:
-                exact = heartbeat
-                break
+                return heartbeat
             if island_level is None:
                 island_level = heartbeat
-        match = exact or island_level
+        return island_level
+
+    @classmethod
+    def _live_status(cls, island: str, agent: str | None, heartbeats: list[dict[str, Any]]) -> str:
+        match = cls._matching_heartbeat(island, agent, heartbeats)
         if match is None:
             return "offline"
         if not match["fresh"]:
@@ -589,12 +594,45 @@ class DashboardDataProvider:
                 agent["latest_hypothesis"] = trial["hypothesis"]
                 agent["last_active"] = trial.get("created_at")
 
+        # Also surface heartbeat-only islands/agents before their first trial lands.
+        for hb in heartbeats:
+            island_name = hb["island"]
+            agent_name = hb["agent"]
+            island = islands.setdefault(
+                island_name,
+                {"agents": {}, "trials": [], "live_status": None},
+            )
+            island["agents"].setdefault(
+                agent_name,
+                {
+                    "agent": agent_name,
+                    "n_trials": 0,
+                    "n_verified": 0,
+                    "n_passed": 0,
+                    "best_sharpe": None,
+                    "latest_trial_id": None,
+                    "latest_strategy": None,
+                    "latest_hypothesis": None,
+                    "last_active": hb.get("updated_at"),
+                    "live_status": None,
+                },
+            )
+
         island_summaries: list[dict[str, Any]] = []
         for island_name, island in sorted(islands.items()):
             island_trials: list[dict[str, Any]] = island["trials"]
             agents = sorted(island["agents"].values(), key=lambda item: item["agent"])
             for agent in agents:
+                hb = self._matching_heartbeat(island_name, agent["agent"], heartbeats)
                 agent["live_status"] = self._live_status(island_name, agent["agent"], heartbeats)
+                agent["step"] = hb.get("step") if hb else None
+                agent["max_steps"] = hb.get("max_steps") if hb else None
+                agent["current_action"] = hb.get("current_action") if hb else None
+                if hb and hb.get("updated_at"):
+                    agent["last_active"] = self._best(
+                        [agent.get("last_active"), hb.get("updated_at")], textual=True
+                    )
+            island_hb = self._matching_heartbeat(island_name, None, heartbeats)
             island_summaries.append(
                 {
                     "island": island_name,
@@ -604,9 +642,14 @@ class DashboardDataProvider:
                     "n_passed": sum(1 for item in island_trials if item["overall_passed"] is True),
                     "best_sharpe": self._best([item["tier1_sharpe"] for item in island_trials]),
                     "last_active": self._best(
-                        [item.get("created_at") for item in island_trials], textual=True
+                        [item.get("created_at") for item in island_trials]
+                        + ([island_hb.get("updated_at")] if island_hb else []),
+                        textual=True,
                     ),
                     "live_status": self._live_status(island_name, None, heartbeats),
+                    "step": island_hb.get("step") if island_hb else None,
+                    "max_steps": island_hb.get("max_steps") if island_hb else None,
+                    "current_action": island_hb.get("current_action") if island_hb else None,
                 }
             )
 
