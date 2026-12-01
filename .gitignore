@@ -3,9 +3,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
-data/
-registry/
-reports/
+/data/
+/registry/
+/reports/
 .env
 *.egg-info/
 dist/
