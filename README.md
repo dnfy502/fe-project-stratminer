@@ -30,21 +30,68 @@ Requires Python 3.12 and [uv](https://docs.astral.sh/uv/):
 ```bash
 uv sync --python 3.12 --extra dev
 uv run pytest
+uv run ruff check .
 ```
 
-## CLI usage
+## CLI quickstart
+
+Every subcommand accepts `--config path/to/experiment.yaml` (default:
+`configs/experiment_01.yaml`) and `--help`.
 
 ```bash
-uv run stratminer --help
-uv run stratminer ingest --help     # download immutable raw NSE archives
-uv run stratminer etl --help        # build the adjusted equity panel + masks
-uv run stratminer mine --help       # Tier 1 vectorized mining -> trial registry
-uv run stratminer verify --help     # Tier 2 event-driven verification + gates
-uv run stratminer holdout --help    # one-shot frozen holdout evaluation
+# 1. Where am I? Data splits, sandbox capabilities, Kite + registry status.
+uv run stratminer status
+
+# 2. Download immutable raw NSE archives (resumable, throttled, holiday-aware).
+uv run stratminer ingest --start 2020-01-01 --end 2023-12-31 --rate-limit 1.0
+
+# 3. Build the adjusted panel, masks, features and the physical train/holdout
+#    partitions under data/splits/.
+uv run stratminer etl
+
+# 4. Tier 1 mining: vectorised sweep, every trial logged to registry/trials.sqlite.
+uv run stratminer mine --max-trials 50 --seed 42
+uv run stratminer mine --families momentum_skip low_vol_momentum --max-trials 20
+
+# 5. Run an untrusted custom candidate .py inside the bubblewrap sandbox.
+uv run stratminer mine --candidate path/to/my_strategy.py
+#    ...or force AST-check + direct import on hosts without bwrap:
+uv run stratminer mine --candidate path/to/my_strategy.py --no-sandbox
+
+# 6. Tier 2 verification: causality, 4 cost regimes, top-5% trade trimming,
+#    execution delay, parameter stability, regimes, DSR/PBO/ONC gates.
+uv run stratminer verify --top-k 3
+uv run stratminer verify --trial-id t1-momentum_skip__...__W__top15-ab12cd34ef56
+
+# 7. One-shot frozen holdout. Refuses to run until the experiment is frozen.
+uv run stratminer holdout --freeze --trial-id t1-momentum_skip__...__W__top15-ab12cd34ef56
+uv run stratminer holdout --freeze --cost-profile base
 ```
 
-Wave 1 ships the foundation only: contracts, configuration, and the CLI
-skeleton. The subcommands currently parse their arguments and exit cleanly.
+### What each stage writes
+
+| Stage | Artifact |
+| --- | --- |
+| `ingest` | `data/raw/{nse_full_bhav,nse_udiff_cm,nse_legacy_cm,nse_indices,nse_ca_snapshots}/` |
+| `etl` | `data/curated/equity_daily.parquet/`, `security_master.parquet`, `corporate_actions.parquet`, `ca_audit_report.csv`; splits at `data/splits/{train,holdout}_{start}_{end}/equity_daily.parquet` |
+| `mine` | `registry/trials.sqlite`, `registry/returns_<experiment>.parquet`, `reports/<experiment>/mining_summary.{md,json}` |
+| `verify` | `reports/<experiment>/verification_<trial>.{md,json}` |
+| `holdout` | `reports/<experiment>/holdout_comparison.md`, `holdout_results.json` |
+
+### Guardrails enforced in code
+
+- The registry is append-only; a `trial_id` can never be logged twice.
+- Mining after `holdout --freeze` raises `RegistryFrozenError`.
+- The holdout is sealed until freeze: evaluating it earlier raises
+  `HoldoutAccessError`.
+- Each trial consumes its holdout read exactly once; repeating it raises
+  `HoldoutAccessError`.
+- Verification always deflates against the **full** Tier 1 trial-return matrix,
+  never a hand-picked subset.
+
+The scorecard Markdown starts with an executive `PASS` / `FAIL` verdict and then
+shows DSR, effective trials, CSCV PBO, cost sensitivity, top-5% trade trimming,
+execution delay, regime breakdown and the full gate checklist.
 
 ## Cost profiles
 
