@@ -383,15 +383,31 @@ class NseDownloader:
             )
 
         # NSE rejects API calls without a session cookie from the homepage.
-        self._get(NSE_HOME)
-        response = self._get(
-            url,
-            headers={
-                "Accept": "application/json, text/plain, */*",
-                "Referer": f"{NSE_HOME}/companies-listing/corporate-filings-actions",
-                "X-Requested-With": "XMLHttpRequest",
-            },
-        )
+        try:
+            self._get(NSE_HOME)
+            response = self._get(
+                url,
+                headers={
+                    "Accept": "application/json, text/plain, */*",
+                    "Referer": f"{NSE_HOME}/companies-listing/corporate-filings-actions",
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 403):
+                logger.warning(
+                    "Corporate actions endpoint returned HTTP %s (Akamai/WAF); "
+                    "continuing — ETL will use exchange-implied prev_close CA factors.",
+                    exc.response.status_code,
+                )
+                return DownloadRecord(
+                    kind=CA_KIND,
+                    trade_date=None,
+                    status="unavailable",
+                    url=url,
+                    detail=f"HTTP {exc.response.status_code} (blocked by WAF)",
+                )
+            raise
         if response is None:
             return DownloadRecord(
                 kind=CA_KIND,
