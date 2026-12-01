@@ -1,0 +1,26 @@
+# Pre-registered Experiment 1: medium-term NSE cash-equity strategy mining.
+# Split dates and gates are frozen before any mining run.
+experiment_id: "exp_01_nse_medium_term"
+
+train_start: "2020-01-01"
+train_end: "2023-12-31"
+holdout_start: "2024-01-01"
+holdout_end: "2026-11-30"
+
+universe:
+  series: "EQ"
+  min_median_turnover_lacs: 100.0   # Rs 1 crore median daily turnover
+  top_k_liquid: 300
+  rebalance_universe_freq: "M"
+
+initial_capital_inr: 1000000.0      # Rs 10 lakh
+mining_cost_profile: "mining_light"
+verify_cost_profiles: ["gross", "statutory", "base", "stress"]
+
+verify_gates:
+  min_dsr: 0.95
+  max_pbo: 0.30
+  trim_top_pct: 0.05
+  min_trimmed_sharpe: 0.5
+  require_causality_pass: true
+  min_trades: 30

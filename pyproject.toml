@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stratminer"
+version = "0.1.0"
+description = "Track 1 Indian equity strategy mining and verification platform"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "MIT" }
+authors = [{ name = "stratminer" }]
+dependencies = [
+    "polars>=1.0",
+    "duckdb>=1.1",
+    "numpy>=2.0",
+    "scipy>=1.14",
+    "numba>=0.60",
+    "pyarrow>=17.0",
+    "scikit-learn>=1.5",
+    "arch>=7.0",
+    "httpx>=0.27",
+    "pydantic>=2.9",
+    "pyyaml>=6.0",
+    "rich>=13.9",
+]
+
+[project.optional-dependencies]
+kite = ["kiteconnect>=5.0"]
+dev = ["pytest>=8.3", "ruff>=0.7"]
+
+[project.scripts]
+stratminer = "stratminer.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/stratminer"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/stratminer", "configs", "README.md", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
