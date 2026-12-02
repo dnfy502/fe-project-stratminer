@@ -314,7 +314,7 @@ def run_strategy_in_sandbox(
     params: dict[str, Any],
     *,
     timeout_sec: float = 30.0,
-    memory_max: str = "2G",
+    memory_max: str = "3G",
     cpu_quota: str = "100%",
     tasks_max: int = 32,
     use_systemd_scope: bool = True,
