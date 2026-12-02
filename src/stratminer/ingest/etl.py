@@ -23,7 +23,7 @@ import shutil
 import zipfile
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1595,6 +1595,7 @@ def build_splits(
     panel = load_curated_panel(curated_dir)
     indices = load_curated_indices(curated_dir)
     target_root = Path(splits_dir)
+    warmup_days = int(experiment_config.warmup_calendar_days)
     windows = {
         "train": (experiment_config.train_start, experiment_config.train_end),
         "holdout": (experiment_config.holdout_start, experiment_config.holdout_end),
@@ -1603,8 +1604,9 @@ def build_splits(
     for name, (start, end) in windows.items():
         if end < start:
             raise ValueError(f"{name}: end date precedes start date")
+        filter_start = start - timedelta(days=warmup_days) if warmup_days > 0 else start
         subset = panel.filter(
-            (pl.col("trade_date") >= pl.lit(start, dtype=pl.Date))
+            (pl.col("trade_date") >= pl.lit(filter_start, dtype=pl.Date))
             & (pl.col("trade_date") <= pl.lit(end, dtype=pl.Date))
         )
         subset = _rebase_split_factors(subset)
@@ -1613,7 +1615,7 @@ def build_splits(
         subset.write_parquet(out_dir / "equity_daily.parquet")
         if indices is not None and not indices.is_empty():
             index_subset = indices.filter(
-                (pl.col("trade_date") >= pl.lit(start, dtype=pl.Date))
+                (pl.col("trade_date") >= pl.lit(filter_start, dtype=pl.Date))
                 & (pl.col("trade_date") <= pl.lit(end, dtype=pl.Date))
             )
             index_subset.write_parquet(out_dir / "indices_daily.parquet")
@@ -1634,7 +1636,21 @@ def build_splits(
 
     train_max = summary["train"]["max_date"]
     holdout_min = summary["holdout"]["min_date"]
-    if train_max is not None and holdout_min is not None and not (train_max < holdout_min):
+    if warmup_days > 0:
+        # With warmup history the holdout's *inclusive* window legitimately
+        # reaches back before holdout_start, so the firewall is defined against
+        # the nominal boundary: train must end strictly before holdout begins.
+        firewall_ok = (
+            train_max is None
+            or train_max < experiment_config.holdout_start.isoformat()
+        )
+        if not firewall_ok:
+            raise ValueError(
+                "train/holdout overlap detected: "
+                f"train max {train_max} is not before holdout start "
+                f"{experiment_config.holdout_start.isoformat()}"
+            )
+    elif train_max is not None and holdout_min is not None and not (train_max < holdout_min):
         raise ValueError(
             "train/holdout overlap detected: "
             f"train max {train_max} is not before holdout min {holdout_min}"

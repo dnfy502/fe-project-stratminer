@@ -261,6 +261,40 @@ def build_target_weights(
     return target
 
 
+def apply_rebalance_deadband(
+    target: np.ndarray,
+    current_weights: np.ndarray,
+    deadband: float,
+) -> np.ndarray:
+    """Suppress micro rebalances while always executing entries and exits.
+
+    On a rebalance date, a held name whose target weight is still positive but
+    moves by less than ``deadband`` keeps its current weight. Full exits
+    (``target <= 1e-9``) and new entries (``current <= 1e-9``) are never blocked.
+    The resulting book is only renormalised when its sum exceeds 1.0.
+    """
+
+    if deadband <= 0.0:
+        return target
+
+    adjusted = np.array(target, dtype=np.float64, copy=True)
+    n = min(adjusted.size, current_weights.size)
+    for idx in range(n):
+        current = float(current_weights[idx])
+        wanted = float(adjusted[idx])
+        if (
+            current > 1e-9
+            and wanted > 1e-9
+            and abs(wanted - current) < float(deadband)
+        ):
+            adjusted[idx] = current
+
+    total = float(adjusted.sum())
+    if total > 1.0:
+        adjusted /= total
+    return adjusted
+
+
 # ---------------------------------------------------------------------------
 # Metrics
 # ---------------------------------------------------------------------------
@@ -462,5 +496,6 @@ __all__ = [
     "validate_signals_df",
     "rebalance_signal_indices",
     "build_target_weights",
+    "apply_rebalance_deadband",
     "compute_metrics",
 ]

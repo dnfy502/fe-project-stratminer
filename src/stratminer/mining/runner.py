@@ -34,7 +34,11 @@ import polars as pl
 
 from ..backtest import (
     SignalFn,
+    apply_rebalance_deadband,
+    build_signal_matrix,
+    build_target_weights,
     prepare_panel_matrices,
+    rebalance_signal_indices,
     run_event_backtest,
     run_vectorized_backtest,
 )
@@ -60,6 +64,7 @@ from ..verify import run_verification_suite
 
 __all__ = [
     "MiningSummary",
+    "compare_signals",
     "get_research_history",
     "inspect_trial",
     "make_custom_signal_fn",
@@ -306,6 +311,19 @@ def _trial_spec(trial: dict[str, Any]) -> StrategySpec:
     return StrategySpec.model_validate(trial["strategy"])
 
 
+def _attach_eval_metadata(result: BacktestResult) -> BacktestResult:
+    """Persist exposure / breadth next to every trial for dashboard + tooling."""
+
+    result.metadata["exposure"] = float(result.metrics.exposure)
+    try:
+        result.metadata["avg_names_held"] = float(
+            result.metadata.get("avg_names_held", 0.0)
+        )
+    except (TypeError, ValueError):
+        result.metadata["avg_names_held"] = 0.0
+    return result
+
+
 def _sharpe_of(trial: dict[str, Any]) -> float:
     metrics = trial.get("metrics") or {}
     try:
@@ -367,7 +385,9 @@ def run_mining_sweep(
             fill_mode=fill_mode,
             initial_capital_inr=experiment_config.initial_capital_inr,
             benchmark_returns=benchmark_returns,
+            eval_start_date=experiment_config.train_start,
         )
+        _attach_eval_metadata(result)
         registry.log_trial(experiment_id, result)
 
     trial_ids, _dates, matrix = registry.load_return_matrix(
@@ -410,6 +430,8 @@ def run_mining_sweep(
                 "cagr": float(metrics.get("cagr", 0.0)),
                 "max_drawdown": float(metrics.get("max_drawdown", 0.0)),
                 "annual_turnover": float(metrics.get("annual_turnover", 0.0)),
+                "exposure": float(metrics.get("exposure", 0.0)),
+                "avg_names_held": float((trial.get("metadata") or {}).get("avg_names_held", 0.0)),
                 "dsr": dsr_value,
             }
         )
@@ -503,6 +525,209 @@ def make_custom_signal_fn(
     return direct_signal_fn
 
 
+def _daily_weight_matrix(
+    matrices: Any,
+    scores: np.ndarray,
+    strategy: StrategySpec,
+    fill_mode: FillMode,
+) -> np.ndarray:
+    """Materialise one ``(T, N)`` target-weight row per trading day.
+
+    Signals follow the same selection, stickiness and deadband rules as both
+    backtest tiers, but the comparison tool only needs the held sets, so target
+    weights are carried forward between rebalance executions.
+    """
+
+    shift = {"next_open": 1, "next_close": 1, "t2_open": 2}[fill_mode]
+    n_dates, n_isins = scores.shape
+    current = np.zeros(n_isins)
+    entry_index = np.full(n_isins, -1, dtype=np.int64)
+    planned: list[tuple[int, np.ndarray]] = []
+
+    for signal_idx in rebalance_signal_indices(
+        matrices.date_list, strategy.rebalance_freq
+    ):
+        exec_idx = signal_idx + shift
+        if exec_idx >= n_dates:
+            continue
+        held_days = np.zeros(n_isins, dtype=np.float64)
+        for i in range(n_isins):
+            if current[i] > 0.0 and entry_index[i] >= 0:
+                held_days[i] = float(signal_idx - entry_index[i])
+        target = build_target_weights(
+            scores[signal_idx],
+            matrices.vol_20d[signal_idx],
+            matrices.tradable_mask[signal_idx],
+            current,
+            held_days,
+            top_n=strategy.top_n,
+            weighting=strategy.weighting,
+            max_weight=strategy.max_weight,
+            min_holding_days=strategy.min_holding_days,
+            blocked=matrices.limit_lock_mask[signal_idx],
+        )
+        target = apply_rebalance_deadband(
+            target, current, strategy.rebalance_deadband
+        )
+        planned.append((exec_idx, target))
+        for i in range(n_isins):
+            if target[i] > 0.0 and current[i] <= 0.0:
+                entry_index[i] = exec_idx
+            elif target[i] <= 0.0:
+                entry_index[i] = -1
+        current = target
+
+    daily = np.zeros((n_dates, n_isins), dtype=np.float64)
+    active = np.zeros(n_isins, dtype=np.float64)
+    pointer = 0
+    for day in range(n_dates):
+        while pointer < len(planned) and planned[pointer][0] == day:
+            active = planned[pointer][1]
+            pointer += 1
+        daily[day] = active
+    return daily
+
+
+def _mean_holding_jaccard(weights_a: np.ndarray, weights_b: np.ndarray) -> float:
+    if weights_a.shape[0] == 0:
+        return 0.0
+    similarities: list[float] = []
+    for row in range(weights_a.shape[0]):
+        held_a = set(np.flatnonzero(weights_a[row] > 1e-6).tolist())
+        held_b = set(np.flatnonzero(weights_b[row] > 1e-6).tolist())
+        union = held_a | held_b
+        if not union:
+            similarities.append(1.0)
+        else:
+            similarities.append(len(held_a & held_b) / float(len(union)))
+    return float(np.mean(similarities))
+
+
+def compare_signals(
+    trial_id: str,
+    candidate_path: Path,
+    train_panel: pl.DataFrame,
+    experiment_config: ExperimentConfig,
+    costs_config: CostsConfig,
+    registry: TrialRegistry,
+    *,
+    params: dict[str, Any] | None = None,
+    spec_overrides: dict[str, Any] | None = None,
+    use_sandbox: bool = True,
+    fill_mode: FillMode = "next_open",
+) -> dict[str, Any]:
+    """Compare a logged trial's holdings with an on-disk candidate.
+
+    Both legs are re-run on the same train panel (warmup signals, eval-period
+    accounting) and through the same Tier 1 engine. Nothing is written to the
+    registry: this is a read-only diagnostic.
+    """
+
+    trials = registry.list_trials(experiment_config.experiment_id)
+    trial = next((entry for entry in trials if entry["trial_id"] == trial_id), None)
+    if trial is None:
+        raise ValueError(f"unknown trial id for experiment: {trial_id!r}")
+
+    spec_a = _trial_spec(trial)
+    snapshot_path = registry.registry_dir / "candidates" / f"{trial_id}.py"
+    if snapshot_path.is_file():
+        signal_fn_a = make_custom_signal_fn(
+            snapshot_path, use_sandbox=use_sandbox
+        )
+    else:
+        signal_fn_a = _resolve_signal_fn(
+            trial_id,
+            spec_a,
+            None,
+            trial=trial,
+            use_sandbox_for_custom=use_sandbox,
+        )
+    signals_a = signal_fn_a(train_panel, dict(spec_a.params))
+
+    candidate = Path(candidate_path)
+    if not candidate.is_file():
+        raise FileNotFoundError(f"candidate not found: {candidate}")
+    spec_data = spec_a.model_dump()
+    spec_data["name"] = candidate.stem or spec_a.name
+    if params is not None:
+        spec_data["params"] = dict(params)
+    for key, value in (spec_overrides or {}).items():
+        if value is not None:
+            spec_data[key] = value
+    spec_b = StrategySpec.model_validate(spec_data)
+
+    signal_fn_b = make_custom_signal_fn(candidate, use_sandbox=use_sandbox)
+    signals_b = signal_fn_b(train_panel, dict(spec_b.params))
+
+    matrices = prepare_panel_matrices(train_panel)
+    eval_start = experiment_config.train_start
+    result_a = run_vectorized_backtest(
+        matrices,
+        signals_a,
+        spec_a,
+        costs_config,
+        cost_profile=experiment_config.mining_cost_profile,
+        fill_mode=fill_mode,
+        initial_capital_inr=experiment_config.initial_capital_inr,
+        eval_start_date=eval_start,
+    )
+    result_b = run_vectorized_backtest(
+        matrices,
+        signals_b,
+        spec_b,
+        costs_config,
+        cost_profile=experiment_config.mining_cost_profile,
+        fill_mode=fill_mode,
+        initial_capital_inr=experiment_config.initial_capital_inr,
+        eval_start_date=eval_start,
+    )
+
+    eval_idx = matrices.num_dates
+    for index, when in enumerate(matrices.date_list):
+        if when >= eval_start:
+            eval_idx = index
+            break
+
+    scores_a = build_signal_matrix(signals_a, matrices.date_list, matrices.isins)
+    scores_b = build_signal_matrix(signals_b, matrices.date_list, matrices.isins)
+    weights_a = _daily_weight_matrix(matrices, scores_a, spec_a, fill_mode)[eval_idx:]
+    weights_b = _daily_weight_matrix(matrices, scores_b, spec_b, fill_mode)[eval_idx:]
+
+    jaccard = _mean_holding_jaccard(weights_a, weights_b)
+    if weights_a.size:
+        mean_abs_diff = float(
+            np.mean(0.5 * np.abs(weights_a - weights_b).sum(axis=1))
+        )
+    else:
+        mean_abs_diff = 0.0
+
+    returns_a = np.asarray(result_a.daily_returns, dtype=float)
+    returns_b = np.asarray(result_b.daily_returns, dtype=float)
+    n = min(returns_a.size, returns_b.size)
+    daily_corr = 0.0
+    if n >= 2:
+        left = returns_a[:n]
+        right = returns_b[:n]
+        if float(np.std(left)) > 1e-12 and float(np.std(right)) > 1e-12:
+            corr = float(np.corrcoef(left, right)[0, 1])
+            daily_corr = corr if np.isfinite(corr) else 0.0
+
+    return {
+        "trial_id": trial_id,
+        "candidate": str(candidate),
+        "holding_jaccard": float(jaccard),
+        "mean_abs_weight_diff": float(mean_abs_diff),
+        "daily_return_corr": float(daily_corr),
+        "tier1_sharpe_a": float(result_a.metrics.sharpe),
+        "tier1_sharpe_b": float(result_b.metrics.sharpe),
+        "exposure_a": float(result_a.metrics.exposure),
+        "exposure_b": float(result_b.metrics.exposure),
+        "avg_names_held_a": float(result_a.metadata.get("avg_names_held", 0.0)),
+        "avg_names_held_b": float(result_b.metadata.get("avg_names_held", 0.0)),
+        "n_days": int(n),
+    }
+
+
 def _snapshot_candidate(
     registry: TrialRegistry,
     trial_id: str,
@@ -574,7 +799,9 @@ def run_custom_candidate_file(
         cost_profile=experiment_config.mining_cost_profile,
         fill_mode=fill_mode,
         initial_capital_inr=experiment_config.initial_capital_inr,
+        eval_start_date=experiment_config.train_start,
     )
+    _attach_eval_metadata(result)
 
     snapshot, digest = _snapshot_candidate(
         registry, result.trial_id, candidate_path, source
@@ -602,6 +829,8 @@ def run_custom_candidate_file(
             "max_corr_with_existing": max_corr,
             "most_similar_trial_id": most_similar,
             "is_clone_warning": is_clone_warning,
+            "exposure": float(result.metrics.exposure),
+            "avg_names_held": float(result.metadata.get("avg_names_held", 0.0)),
         }
     )
     registry.log_trial(experiment_id, result)
@@ -738,6 +967,7 @@ def verify_top_candidates(
                     cost_profile=cost_profile,
                     fill_mode=fill_mode,
                     initial_capital_inr=experiment_config.initial_capital_inr,
+                    eval_start_date=experiment_config.train_start,
                 )
 
             report = run_verification_suite(
@@ -855,6 +1085,7 @@ def evaluate_holdout(
             fill_mode=fill_mode,
             initial_capital_inr=experiment_config.initial_capital_inr,
             trial_id=trial_id,
+            eval_start_date=experiment_config.holdout_start,
         )
         registry.record_holdout_run(experiment_id, result)
         _append_research_log(

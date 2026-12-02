@@ -16,6 +16,7 @@ from .reporting import (
 )
 from .runner import (
     MiningSummary,
+    compare_signals,
     evaluate_holdout,
     get_research_history,
     inspect_trial,
@@ -27,6 +28,7 @@ from .runner import (
 
 __all__ = [
     "MiningSummary",
+    "compare_signals",
     "run_mining_sweep",
     "run_custom_candidate_file",
     "make_custom_signal_fn",

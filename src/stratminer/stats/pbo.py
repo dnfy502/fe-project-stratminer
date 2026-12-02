@@ -59,6 +59,63 @@ def _sharpe_from_moments(
     return mean / np.sqrt(var)
 
 
+def deduplicate_trial_matrix(
+    matrix: np.ndarray, corr_threshold: float = 0.90
+) -> tuple[np.ndarray, list[int]]:
+    """Drop near-duplicate strategy columns before computing CSCV PBO.
+
+    Columns are ranked by annualized Sharpe (descending) and greedily kept when
+    their maximum Pearson correlation with every already-kept column stays below
+    ``corr_threshold``. If fewer than two columns survive and the input had at
+    least two, the two highest-Sharpe columns are retained so CSCV can still run.
+    """
+
+    mat = np.asarray(matrix, dtype=float)
+    if mat.ndim != 2:
+        raise ValueError("matrix must be 2-D (T, N)")
+    if not np.all(np.isfinite(mat)):
+        raise ValueError("matrix must contain only finite values")
+
+    n_obs, n_cols = mat.shape
+    if n_cols == 0:
+        return mat.copy(), []
+    if n_cols == 1:
+        return mat.copy(), [0]
+
+    if n_obs >= 2:
+        mean = mat.mean(axis=0)
+        std = mat.std(axis=0, ddof=1)
+        sharpe = np.zeros(n_cols, dtype=float)
+        positive = std > 1e-18
+        sharpe[positive] = mean[positive] / std[positive] * math.sqrt(252.0)
+        # A flat column with no volatility has no ranking information.
+        sharpe[~positive] = 0.0
+    else:
+        sharpe = np.zeros(n_cols, dtype=float)
+
+    order = np.argsort(-sharpe, kind="stable")
+
+    with np.errstate(invalid="ignore", divide="ignore"):
+        corr = np.corrcoef(mat, rowvar=False)
+    corr = np.nan_to_num(np.atleast_2d(corr), nan=0.0, posinf=0.0, neginf=0.0)
+
+    kept: list[int] = []
+    for column in order:
+        column = int(column)
+        if not kept:
+            kept.append(column)
+            continue
+        max_corr = max(float(corr[column, other]) for other in kept)
+        if max_corr < float(corr_threshold):
+            kept.append(column)
+
+    if len(kept) < 2:
+        kept = [int(column) for column in order[:2]]
+
+    kept = sorted(set(kept))
+    return mat[:, kept].copy(), kept
+
+
 def cscv_pbo(
     return_matrix: np.ndarray,
     *,
@@ -163,4 +220,4 @@ def cscv_pbo(
     )
 
 
-__all__ = ["PBOResult", "cscv_pbo"]
+__all__ = ["PBOResult", "cscv_pbo", "deduplicate_trial_matrix"]

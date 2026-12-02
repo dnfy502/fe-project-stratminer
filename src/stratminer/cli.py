@@ -41,6 +41,7 @@ COMMANDS = (
     "history",
     "inspect",
     "scaffold-candidate",
+    "signal-compare",
     "dashboard",
     "feedback",
     "kite-test",
@@ -314,7 +315,18 @@ def _cmd_etl(args: argparse.Namespace) -> int:
 
 def _mining_table(title: str, top_trials: list[dict[str, Any]]) -> Table:
     table = Table(title=title)
-    for column in ("#", "Trial", "Strategy", "Family", "Sharpe", "CAGR", "MaxDD", "DSR"):
+    for column in (
+        "#",
+        "Trial",
+        "Strategy",
+        "Family",
+        "Sharpe",
+        "CAGR",
+        "MaxDD",
+        "Exposure",
+        "AvgNames",
+        "DSR",
+    ):
         table.add_column(column)
     for rank, entry in enumerate(top_trials, start=1):
         table.add_row(
@@ -325,6 +337,8 @@ def _mining_table(title: str, top_trials: list[dict[str, Any]]) -> Table:
             _fmt_num(entry.get("sharpe")),
             _fmt_pct(entry.get("cagr")),
             _fmt_pct(entry.get("max_drawdown")),
+            _fmt_pct(entry.get("exposure")),
+            _fmt_num(entry.get("avg_names_held"), 1),
             _fmt_num(entry.get("dsr"), 3),
         )
     return table
@@ -381,6 +395,7 @@ def _cmd_mine(args: argparse.Namespace) -> int:
                 weighting=args.weighting,
                 max_weight=args.max_weight,
                 min_holding_days=args.min_holding_days,
+                rebalance_deadband=args.rebalance_deadband,
             )
             result = run_custom_candidate_file(
                 candidate,
@@ -409,6 +424,10 @@ def _cmd_mine(args: argparse.Namespace) -> int:
                         "cagr": result.metrics.cagr,
                         "max_drawdown": result.metrics.max_drawdown,
                         "annual_turnover": result.metrics.annual_turnover,
+                        "exposure": result.metrics.exposure,
+                        "avg_names_held": float(
+                            result.metadata.get("avg_names_held", 0.0)
+                        ),
                         "dsr": None,
                     }
                 ],
@@ -957,6 +976,92 @@ def generate_signals(panel, params):
 '''
 
 
+def _cmd_signal_compare(args: argparse.Namespace) -> int:
+    """Read-only holding/return comparison between a logged trial and a candidate."""
+
+    from .mining import compare_signals
+    from .registry import TrialRegistry
+
+    dirs = get_data_dirs()
+    try:
+        experiment = load_experiment_config(_resolve_config(args.config))
+    except (FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]experiment config error:[/red] {exc}")
+        return 1
+    costs = load_costs_config()
+
+    try:
+        train_panel = _load_split(dirs["splits"], "train", experiment)
+    except FileNotFoundError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 1
+
+    params: dict[str, Any] | None = None
+    if args.params:
+        try:
+            loaded = json.loads(args.params)
+        except ValueError as exc:
+            console.print(f"[red]--params must be valid JSON:[/red] {exc}")
+            return 1
+        if not isinstance(loaded, dict):
+            console.print("[red]--params must be a JSON object[/red]")
+            return 1
+        params = loaded
+
+    overrides = {
+        "rebalance_freq": args.rebalance,
+        "top_n": args.top_n,
+        "weighting": args.weighting,
+        "max_weight": args.max_weight,
+        "min_holding_days": args.min_holding_days,
+        "rebalance_deadband": args.rebalance_deadband,
+    }
+
+    registry = TrialRegistry(dirs["registry"])
+    try:
+        payload = compare_signals(
+            args.trial_id,
+            Path(args.candidate),
+            train_panel,
+            experiment,
+            costs,
+            registry,
+            params=params,
+            spec_overrides=overrides,
+            use_sandbox=not args.no_sandbox,
+        )
+    except (FileNotFoundError, ValueError, OSError, RuntimeError) as exc:
+        console.print(f"[red]signal compare failed:[/red] {exc}")
+        return 1
+    finally:
+        registry.close()
+
+    if args.json:
+        _emit_json(payload)
+        return 0
+
+    table = Table(
+        title=(
+            f"Signal compare — {payload['trial_id']} vs "
+            f"{Path(payload['candidate']).name}"
+        )
+    )
+    table.add_column("Metric")
+    table.add_column("Value")
+    table.add_row("holding_jaccard", _fmt_num(payload.get("holding_jaccard"), 4))
+    table.add_row("mean_abs_weight_diff", _fmt_num(payload.get("mean_abs_weight_diff"), 4))
+    table.add_row("daily_return_corr", _fmt_num(payload.get("daily_return_corr"), 4))
+    table.add_row("tier1_sharpe_a", _fmt_num(payload.get("tier1_sharpe_a"), 3))
+    table.add_row("tier1_sharpe_b", _fmt_num(payload.get("tier1_sharpe_b"), 3))
+    table.add_row("exposure_a", _fmt_pct(payload.get("exposure_a")))
+    table.add_row("exposure_b", _fmt_pct(payload.get("exposure_b")))
+    table.add_row("avg_names_held_a", _fmt_num(payload.get("avg_names_held_a"), 1))
+    table.add_row("avg_names_held_b", _fmt_num(payload.get("avg_names_held_b"), 1))
+    table.add_row("n_days", str(payload.get("n_days", 0)))
+    console.print(table)
+    return 0
+
+
 def _cmd_scaffold_candidate(args: argparse.Namespace) -> int:
     from .sandbox import validate_strategy_source
 
@@ -1374,6 +1479,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="minimum holding period for a custom candidate (default: 5)",
     )
     mine.add_argument(
+        "--rebalance-deadband",
+        type=float,
+        default=0.0,
+        help=(
+            "skip rebalances smaller than this weight change for held names "
+            "(default: 0.0)"
+        ),
+    )
+    mine.add_argument(
         "--params",
         default="{}",
         help="JSON object of candidate parameters (default: {})",
@@ -1453,6 +1567,54 @@ def build_parser() -> argparse.ArgumentParser:
     scaffold.add_argument("--out", required=True, help="output .py path")
     scaffold.add_argument("--name", help="strategy name placed in the scaffold")
     scaffold.set_defaults(func=_cmd_scaffold_candidate)
+
+    signal_compare = subparsers.add_parser(
+        "signal-compare",
+        help="read-only holdings/return comparison between a trial and a candidate",
+    )
+    signal_compare.add_argument("--trial-id", required=True, help="logged trial id (A)")
+    signal_compare.add_argument("--candidate", required=True, help="candidate .py path (B)")
+    signal_compare.add_argument("--config", help="experiment config path")
+    signal_compare.add_argument(
+        "--params", help="JSON parameter object for candidate B (default: inherit A)"
+    )
+    signal_compare.add_argument(
+        "--rebalance",
+        choices=("D", "W", "2W", "M"),
+        default=None,
+        help="rebalance frequency override for B (default: inherit A)",
+    )
+    signal_compare.add_argument(
+        "--top-n", type=int, default=None, help="portfolio size override for B"
+    )
+    signal_compare.add_argument(
+        "--weighting",
+        choices=("equal", "signal", "inv_vol", "direct"),
+        default=None,
+        help="weighting override for B",
+    )
+    signal_compare.add_argument(
+        "--max-weight", type=float, default=None, help="per-name cap override for B"
+    )
+    signal_compare.add_argument(
+        "--min-holding-days",
+        type=int,
+        default=None,
+        help="minimum holding period override for B",
+    )
+    signal_compare.add_argument(
+        "--rebalance-deadband",
+        type=float,
+        default=None,
+        help="rebalance deadband override for B",
+    )
+    signal_compare.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="run candidates via direct import instead of bwrap",
+    )
+    signal_compare.add_argument("--json", action="store_true", help="emit strict JSON")
+    signal_compare.set_defaults(func=_cmd_signal_compare)
 
     dashboard = subparsers.add_parser(
         "dashboard", help="launch the read-only research dashboard"

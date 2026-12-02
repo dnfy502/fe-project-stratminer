@@ -153,6 +153,13 @@ class _DashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         self._route()
 
+    def _provider_for(self, query: dict[str, list[str]]) -> DashboardDataProvider:
+        base: DashboardDataProvider = self.server.provider  # type: ignore[attr-defined]
+        requested = _first_param(query, "experiment")
+        if requested and requested != base.experiment_id:
+            return DashboardDataProvider(base.project_root, requested)
+        return base
+
     def _route(self) -> None:
         parsed = urlsplit(self.path)
         path = unquote(parsed.path)
@@ -169,12 +176,16 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/health":
                 self._send_json({"ok": True})
                 return
+            if path == "/api/experiments":
+                self._send_json(provider.list_experiments())
+                return
+            scoped = self._provider_for(query)
             if path == "/api/overview":
-                self._send_json(provider.get_overview())
+                self._send_json(scoped.get_overview())
                 return
             if path == "/api/trials":
                 self._send_json(
-                    provider.get_trials(
+                    scoped.get_trials(
                         island=_first_param(query, "island"),
                         agent=_first_param(query, "agent"),
                     )
@@ -183,7 +194,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/curves":
                 limit = _int_param(query, "limit", 8, low=1, high=40)
                 self._send_json(
-                    provider.get_equity_curves(
+                    scoped.get_equity_curves(
                         island=_first_param(query, "island"),
                         limit=limit,
                     )
@@ -192,7 +203,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/feed":
                 limit = _int_param(query, "limit", 40, low=1, high=200)
                 self._send_json(
-                    provider.get_activity_feed(
+                    scoped.get_activity_feed(
                         island=_first_param(query, "island"),
                         limit=limit,
                     )
@@ -201,7 +212,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             if path == "/api/feedback":
                 limit = _int_param(query, "limit", 50, low=1, high=500)
                 self._send_json(
-                    provider.get_feedback(
+                    scoped.get_feedback(
                         island=_first_param(query, "island"),
                         agent=_first_param(query, "agent"),
                         limit=limit,
@@ -213,7 +224,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 if not trial_id:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, "trial id is required")
                     return
-                detail = provider.get_trial_detail(trial_id)
+                detail = scoped.get_trial_detail(trial_id)
                 if detail is None:
                     self._send_error_json(HTTPStatus.NOT_FOUND, f"unknown trial: {trial_id}")
                     return

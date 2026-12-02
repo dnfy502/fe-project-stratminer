@@ -140,6 +140,11 @@ class VerifyGates(BaseModel):
     min_trimmed_sharpe: float
     require_causality_pass: bool = True
     min_trades: int = Field(ge=0)
+    min_exposure: float = Field(default=0.0, ge=0.0, le=1.0)
+    max_single_year_pnl_share: float | None = Field(default=None, gt=0.0, le=1.0)
+    min_positive_years_frac: float = Field(default=0.0, ge=0.0, le=1.0)
+    pbo_mode: Literal["experiment", "dedup", "island"] = "experiment"
+    pbo_dedup_corr: float = Field(default=0.90, gt=0.0, lt=1.0)
 
 
 class ExperimentConfig(BaseModel):
@@ -152,6 +157,7 @@ class ExperimentConfig(BaseModel):
     train_end: date
     holdout_start: date
     holdout_end: date
+    warmup_calendar_days: int = Field(default=0, ge=0)
     universe: UniverseRules
     initial_capital_inr: float = Field(gt=0.0)
     mining_cost_profile: CostProfileName
@@ -193,6 +199,7 @@ class StrategySpec(BaseModel):
     weighting: Weighting = "equal"
     max_weight: float = Field(default=0.15, gt=0.0, le=1.0)
     min_holding_days: int = Field(default=5, ge=0)
+    rebalance_deadband: float = Field(default=0.0, ge=0.0, lt=0.5)
     long_only: bool = True
 
 

@@ -192,6 +192,35 @@ class DashboardDataProvider:
     def experiment_id(self) -> str:
         return self._experiment_id
 
+    def list_experiments(self) -> list[dict[str, Any]]:
+        """All registered experiments, newest first, with trial counts."""
+
+        rows = self._query(
+            "SELECT experiment_id, created_at, frozen_at FROM experiments "
+            "ORDER BY created_at DESC"
+        )
+        if not rows:
+            return []
+        counts = {
+            str(row["experiment_id"]): int(row["n"])
+            for row in self._query(
+                "SELECT experiment_id, COUNT(*) AS n FROM trials GROUP BY experiment_id"
+            )
+        }
+        experiments: list[dict[str, Any]] = []
+        for row in rows:
+            experiment_id = str(row["experiment_id"])
+            experiments.append(
+                {
+                    "experiment_id": experiment_id,
+                    "created_at": row["created_at"],
+                    "frozen": bool(row["frozen_at"]),
+                    "frozen_at": row["frozen_at"],
+                    "n_trials": counts.get(experiment_id, 0),
+                }
+            )
+        return _jsonable(experiments)
+
     def _discover_experiment_id(self) -> str:
         rows = self._query("SELECT experiment_id FROM experiments ORDER BY created_at DESC LIMIT 1")
         if rows:
@@ -524,6 +553,10 @@ class DashboardDataProvider:
             "tier1_cagr": _as_float(metrics.get("cagr")),
             "tier1_max_dd": _as_float(metrics.get("max_drawdown")),
             "tier1_turnover": _as_float(metrics.get("annual_turnover")),
+            "exposure": _as_float(metrics.get("exposure"))
+            if metrics.get("exposure") is not None
+            else _as_float(metadata.get("exposure")),
+            "avg_names_held": _as_float(metadata.get("avg_names_held")),
             "max_corr_with_existing": max_corr,
             "most_similar_trial_id": metadata.get("most_similar_trial_id")
             or metadata.get("most_similar"),

@@ -19,7 +19,7 @@ from .dsr import (
     probabilistic_sharpe_ratio,
 )
 from .multiple_testing import SPAResult, run_hansen_spa
-from .pbo import PBOResult, cscv_pbo
+from .pbo import PBOResult, cscv_pbo, deduplicate_trial_matrix
 
 __all__ = [
     "DSRResult",
@@ -34,6 +34,7 @@ __all__ = [
     "minimum_backtest_length",
     "onc_effective_trials",
     "cscv_pbo",
+    "deduplicate_trial_matrix",
     "run_hansen_spa",
     "PurgedKFold",
     "CombinatorialPurgedKFold",

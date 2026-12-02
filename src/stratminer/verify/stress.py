@@ -28,6 +28,7 @@ import polars as pl
 
 from ..stats import (
     cscv_pbo,
+    deduplicate_trial_matrix,
     deflated_sharpe_ratio,
     onc_effective_trials,
 )
@@ -930,8 +931,112 @@ def run_verification_suite(
         )
     )
 
+    daily_array = (
+        np.asarray(daily_returns, dtype=float) if daily_returns else np.zeros(0, dtype=float)
+    )
+
+    if gates_cfg.min_exposure > 0.0:
+        active_days_frac = (
+            float(np.mean(np.abs(daily_array) > 1e-9)) if daily_array.size else 0.0
+        )
+        exposure_ok = (
+            float(base_metrics.exposure) >= gates_cfg.min_exposure
+            and active_days_frac >= gates_cfg.min_exposure
+        )
+        gates.append(
+            GateCheckResult(
+                name="min_exposure",
+                passed=exposure_ok,
+                status="PASS" if exposure_ok else "FAIL",
+                summary=(
+                    f"exposure {base_metrics.exposure:.0%} / active days "
+                    f"{active_days_frac:.0%} vs minimum {gates_cfg.min_exposure:.0%}"
+                ),
+                details={
+                    "exposure": float(base_metrics.exposure),
+                    "active_days_frac": float(active_days_frac),
+                    "min_exposure": float(gates_cfg.min_exposure),
+                },
+            )
+        )
+
+    if (
+        gates_cfg.max_single_year_pnl_share is not None
+        or gates_cfg.min_positive_years_frac > 0.0
+    ):
+        year_map = regimes.get("years") or {}
+        valid_years = [
+            (str(year), stats)
+            for year, stats in year_map.items()
+            if float(stats.get("n_days", 0.0)) >= 60.0
+        ]
+        n_valid_years = len(valid_years)
+        if n_valid_years:
+            pos_years_frac = (
+                sum(
+                    1
+                    for _year, stats in valid_years
+                    if float(stats.get("total_return", 0.0)) > 0.0
+                )
+                / float(n_valid_years)
+            )
+            log_gains = [
+                max(
+                    math.log1p(
+                        max(float(stats.get("total_return", 0.0)), -0.999)
+                    ),
+                    0.0,
+                )
+                for _year, stats in valid_years
+            ]
+            total_log_gain = float(sum(log_gains))
+            if total_log_gain > 1e-12:
+                max_year_share = max(log_gains) / total_log_gain
+            else:
+                max_year_share = 1.0
+            dominant_index = int(np.argmax(log_gains))
+            dominant_year = valid_years[dominant_index][0]
+        else:
+            pos_years_frac = 0.0
+            max_year_share = 1.0
+            dominant_year = None
+
+        share_ok = (
+            gates_cfg.max_single_year_pnl_share is None
+            or max_year_share <= gates_cfg.max_single_year_pnl_share
+        )
+        stability_ok = (
+            share_ok
+            and pos_years_frac >= gates_cfg.min_positive_years_frac
+            and float(base_metrics.total_return) > 0.0
+        )
+        gates.append(
+            GateCheckResult(
+                name="temporal_stability",
+                passed=stability_ok,
+                status="PASS" if stability_ok else "FAIL",
+                summary=(
+                    f"dominant year {dominant_year} carries {max_year_share:.0%} "
+                    f"of gains; {pos_years_frac:.0%} of years positive"
+                ),
+                details={
+                    "max_year_share": float(max_year_share),
+                    "dominant_year": dominant_year,
+                    "pos_years_frac": float(pos_years_frac),
+                    "n_valid_years": int(n_valid_years),
+                    "max_single_year_pnl_share": gates_cfg.max_single_year_pnl_share,
+                    "min_positive_years_frac": float(
+                        gates_cfg.min_positive_years_frac
+                    ),
+                },
+            )
+        )
+
     if trial_returns_matrix is not None:
         matrix = np.asarray(trial_returns_matrix, dtype=float)
+        if matrix.ndim != 2 or matrix.shape[1] < 2:
+            matrix = np.zeros((0, 0), dtype=float)
+    if trial_returns_matrix is not None and matrix.shape[1] >= 2:
         onc = onc_effective_trials(matrix)
         n_eff_value = float(onc.n_eff)
         if daily_returns:
@@ -947,9 +1052,21 @@ def run_verification_suite(
         dsr_result = deflated_sharpe_ratio(
             strategy_returns, n_eff_value, trial_returns_matrix=matrix
         )
-        pbo_result = cscv_pbo(matrix)
+        pbo_experiment = cscv_pbo(matrix)
+        dedup_matrix, kept_columns = deduplicate_trial_matrix(
+            matrix, gates_cfg.pbo_dedup_corr
+        )
+        if dedup_matrix.shape[1] >= 2:
+            pbo_dedup = cscv_pbo(dedup_matrix)
+        else:
+            pbo_dedup = pbo_experiment
+        if gates_cfg.pbo_mode == "dedup":
+            pbo_result = pbo_dedup
+            pbo_value = float(pbo_dedup.pbo)
+        else:
+            pbo_result = pbo_experiment
+            pbo_value = float(pbo_experiment.pbo)
         dsr_value = float(dsr_result.dsr)
-        pbo_value = float(pbo_result.pbo)
 
         dsr_passed = dsr_value >= gates_cfg.min_dsr
         gates.append(
@@ -975,6 +1092,10 @@ def run_verification_suite(
                 summary=f"PBO {pbo_value:.3f} vs maximum {gates_cfg.max_pbo:.2f}",
                 details={
                     "pbo": pbo_value,
+                    "pbo_experiment": float(pbo_experiment.pbo),
+                    "pbo_dedup": float(pbo_dedup.pbo),
+                    "n_dedup_clusters": int(len(kept_columns)),
+                    "pbo_mode": gates_cfg.pbo_mode,
                     "n_blocks": int(pbo_result.n_blocks),
                     "n_combinations": int(pbo_result.n_combinations),
                 },

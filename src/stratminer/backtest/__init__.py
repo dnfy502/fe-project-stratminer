@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .contract import (
     SignalFn,
+    apply_rebalance_deadband,
     build_target_weights,
     compute_metrics,
     rebalance_signal_indices,
@@ -23,6 +24,7 @@ __all__ = [
     "validate_signals_df",
     "rebalance_signal_indices",
     "build_target_weights",
+    "apply_rebalance_deadband",
     "compute_metrics",
     "OrderCostBreakdown",
     "compute_order_cost",

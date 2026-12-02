@@ -72,6 +72,13 @@
     white-space: nowrap;
   }
   .badge b { color: var(--text); font-weight: 600; }
+  .experiment-select {
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px 10px; font-size: 12px; font-family: inherit;
+    max-width: 260px; cursor: pointer;
+  }
+  .experiment-select:focus { outline: 2px solid rgba(96, 165, 250, 0.45); outline-offset: 1px; }
   .badge.exp { font-family: var(--mono); color: #c9d7e8; border-color: #243448; }
   .pill {
     display: inline-flex; align-items: center; gap: 6px;
@@ -366,7 +373,9 @@
         <p class="brand-sub">research control room</p>
       </div>
     </div>
-    <span class="badge exp" id="exp-badge" title="experiment">…</span>
+    <select class="experiment-select" id="experiment-select" title="experiment">
+      <option value="">loading…</option>
+    </select>
     <span class="pill neutral" id="frozen-pill">loading</span>
     <span class="spacer"></span>
     <div class="controls">
@@ -471,6 +480,8 @@
 
   const state = {
     overview: null,
+    experiments: [],
+    experiment: null,
     trials: [],
     curves: [],
     feed: [],
@@ -600,25 +611,35 @@
   }
 
   // ---------- data loading ----------
+  function experimentQuery(extra) {
+    const params = new URLSearchParams(extra || {});
+    if (state.experiment) params.set("experiment", state.experiment);
+    const query = params.toString();
+    return query ? "?" + query : "";
+  }
+
   async function loadData() {
     if (state.loading) return;
     state.loading = true;
     setRefreshing(true);
     try {
-      const islandQS = state.island ? "?island=" + encodeURIComponent(state.island) : "";
-      const feedQS = "?limit=80" + (state.island ? "&island=" + encodeURIComponent(state.island) : "");
-      const curveQS = "?limit=10" + (state.island ? "&island=" + encodeURIComponent(state.island) : "");
-      const feedbackQS = "?limit=50" +
-        (state.island ? "&island=" + encodeURIComponent(state.island) : "") +
-        (state.agent ? "&agent=" + encodeURIComponent(state.agent) : "");
-      const [overview, trials, curves, feed, feedback] = await Promise.all([
-        getJSON("/api/overview"),
-        getJSON("/api/trials" + islandQS),
-        getJSON("/api/curves" + curveQS),
-        getJSON("/api/feed" + feedQS),
-        getJSON("/api/feedback" + feedbackQS),
+      const [experiments, overview, trials, curves, feed, feedback] = await Promise.all([
+        getJSON("/api/experiments"),
+        getJSON("/api/overview" + experimentQuery()),
+        getJSON("/api/trials" + experimentQuery(state.island ? { island: state.island } : {})),
+        getJSON("/api/curves" + experimentQuery({ limit: 10, ...(state.island ? { island: state.island } : {}) })),
+        getJSON("/api/feed" + experimentQuery({ limit: 80, ...(state.island ? { island: state.island } : {}) })),
+        getJSON("/api/feedback" + experimentQuery({
+          limit: 50,
+          ...(state.island ? { island: state.island } : {}),
+          ...(state.agent ? { agent: state.agent } : {}),
+        })),
       ]);
+      state.experiments = Array.isArray(experiments) ? experiments : [];
       state.overview = overview;
+      if (!state.experiment && overview && overview.experiment_id) {
+        state.experiment = overview.experiment_id;
+      }
       state.trials = Array.isArray(trials) ? trials : [];
       state.curves = Array.isArray(curves) ? curves : [];
       state.feed = Array.isArray(feed) ? feed : [];
@@ -635,7 +656,9 @@
       }
       if (state.selected) {
         try {
-          state.detail = await getJSON("/api/trial/" + encodeURIComponent(state.selected));
+          state.detail = await getJSON(
+            "/api/trial/" + encodeURIComponent(state.selected) + experimentQuery()
+          );
         } catch (error) {
           state.detail = null;
           setError(String(error.message || error));
@@ -674,7 +697,18 @@
   // ---------- header + KPIs ----------
   function renderHeader() {
     const overview = state.overview;
-    $("exp-badge").textContent = overview ? overview.experiment_id : "—";
+    const select = $("experiment-select");
+    const experiments = state.experiments || [];
+    const active = state.experiment || (overview ? overview.experiment_id : null);
+    const labels = experiments.map((entry) => entry.experiment_id);
+    if (!labels.length && active) labels.push(active);
+    const currentLabels = Array.from(select.options).map((option) => option.value);
+    if (labels.join("|") !== currentLabels.join("|")) {
+      select.innerHTML = labels.length
+        ? labels.map((id) => '<option value="' + esc(id) + '">' + esc(id) + "</option>").join("")
+        : '<option value="">no experiments</option>';
+    }
+    if (active) select.value = active;
     const frozen = $("frozen-pill");
     if (!overview) {
       frozen.className = "pill neutral";
@@ -1047,6 +1081,7 @@
   // ---------- table ----------
   const COLUMNS = [
     { key: "strategy_name", label: "Strategy", sortable: true },
+    { key: "experiment_id", label: "Exp", sortable: true },
     { key: "created_at", label: "Created", sortable: true },
     { key: "island", label: "Island / Agent", sortable: false },
     { key: "tier1_sharpe", label: "T1 Sharpe", sortable: true },
@@ -1091,6 +1126,7 @@
         : '<span class="muted">—</span>';
       return '<tr data-id="' + esc(trial.trial_id) + '" class="' + (state.selected === trial.trial_id ? "selected" : "") + '">' +
         '<td><div class="cell-stack"><span class="strong">' + esc(trial.strategy_name || trial.trial_id) + '</span><span class="mini">' + esc(trial.family || trial.tier || "") + "</span></div></td>" +
+        '<td><span class="tag exp" title="' + esc(trial.experiment_id || "") + '">' + esc(trial.experiment_id || "—") + "</span></td>" +
         '<td><span class="num muted">' + esc(dateLabel(trial.created_at)) + "</span></td>" +
         '<td><span class="tag island">' + esc(trial.island) + '</span><span class="tag agent">' + esc(trial.agent) + "</span></td>" +
         '<td class="num ' + signClass(trial.tier1_sharpe) + '">' + num(trial.tier1_sharpe, 2) + "</td>" +
@@ -1358,6 +1394,18 @@
     if (head) {
       setFilter(head.getAttribute("data-island-toggle"), null);
     }
+  });
+
+  $("experiment-select").addEventListener("change", (event) => {
+    state.experiment = event.target.value || null;
+    state.island = null;
+    state.agent = null;
+    state.selected = null;
+    state.detail = null;
+    state.codeOpen = false;
+    state.trials = [];
+    state.curves = [];
+    loadData();
   });
 
   $("refresh-btn").addEventListener("click", () => loadData());

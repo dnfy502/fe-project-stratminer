@@ -29,6 +29,7 @@ from ..types import (
     TradeRecord,
 )
 from .contract import (
+    apply_rebalance_deadband,
     build_target_weights,
     compute_metrics,
     rebalance_signal_indices,
@@ -70,6 +71,7 @@ class _EventSimulator:
         initial_capital_inr: float,
         t1_settlement: bool,
         max_buy_defer_days: int,
+        eval_start_index: int = 0,
     ) -> None:
         self.m = matrices
         self.scores = scores
@@ -97,8 +99,11 @@ class _EventSimulator:
         self.returns = np.zeros(self.n_dates)
         self.traded_notional = 0.0
         self.exposure_total = 0.0
+        self.exposure_obs = 0
+        self.names_total = 0.0
         self.equity_total = 0.0
         self.equity_prev = float(initial_capital_inr)
+        self.start_index = max(int(eval_start_index), 0)
 
         avg_ticket = max(initial_capital_inr / float(max(strategy.top_n, 1)), 1.0)
         self.buy_rate_estimate = effective_one_way_rate(
@@ -391,17 +396,20 @@ class _EventSimulator:
 
     # -- main loop ---------------------------------------------------------
     def run(self) -> tuple[np.ndarray, float, float]:
-        for day in range(self.n_dates):
+        first_day = self.start_index
+        for day in range(first_day, self.n_dates):
             if self.t1:
                 self.settled_cash += self.unsettled_cash
                 self.unsettled_cash = 0.0
 
             self.sold_today = set()
 
-            if day == 0:
+            if day == first_day:
                 self.equity_prev = float(self.settled_cash + self.unsettled_cash)
-                self.returns[0] = 0.0
+                self.returns[day] = 0.0
                 self.equity_total += self.equity_prev
+                if self.start_index > 0:
+                    self.exposure_obs += 1
                 continue
 
             price = (
@@ -413,17 +421,21 @@ class _EventSimulator:
             equity_before = self._equity(price)
             signal_idx = day - self.shift
             if signal_idx >= 0 and signal_idx in self._rebalance_days:
+                current_weights = self._weights(price, equity_before)
                 target = build_target_weights(
                     self.scores[signal_idx],
                     self.m.vol_20d[signal_idx],
                     self.m.tradable_mask[signal_idx],
-                    self._weights(price, equity_before),
+                    current_weights,
                     self._holding_days(signal_idx),
                     top_n=self.strategy.top_n,
                     weighting=self.strategy.weighting,
                     max_weight=self.strategy.max_weight,
                     min_holding_days=self.strategy.min_holding_days,
                     blocked=self.m.limit_lock_mask[signal_idx],
+                )
+                target = apply_rebalance_deadband(
+                    target, current_weights, self.strategy.rebalance_deadband
                 )
                 self._rebalance(day, signal_idx, target, price, equity_before)
                 self.num_rebalances += 1
@@ -439,10 +451,16 @@ class _EventSimulator:
                 self.returns[day] = 0.0
 
             invested = 0.0
+            names_held = 0.0
             for idx, holding in self.holdings.items():
-                invested += holding.shares * float(close_price[idx])
+                value = holding.shares * float(close_price[idx])
+                invested += value
+                if equity_close > 0.0 and value / equity_close > 1e-6:
+                    names_held += 1.0
             if equity_close > 0.0:
                 self.exposure_total += min(invested / equity_close, 1.0)
+            self.exposure_obs += 1
+            self.names_total += names_held
 
             self.equity_total += equity_close
             self.equity_prev = equity_close
@@ -503,8 +521,14 @@ def run_event_backtest(
     max_buy_defer_days: int = 3,
     trial_id: str | None = None,
     benchmark_returns: np.ndarray | None = None,
+    eval_start_date: date | None = None,
 ) -> BacktestResult:
-    """Run the exact Tier 2 event-driven backtest."""
+    """Run the exact Tier 2 event-driven backtest.
+
+    ``eval_start_date`` starts the ledger in cash on that date while signals may
+    still use the full warmup panel. With ``None`` (or a first-date start) the
+    engine behaves exactly as before.
+    """
 
     if initial_capital_inr <= 0.0:
         raise ValueError("initial_capital_inr must be positive")
@@ -514,6 +538,18 @@ def run_event_backtest(
     matrices = prepare_panel_matrices(panel)
     if matrices.num_dates == 0 or matrices.num_isins == 0:
         raise ValueError("panel has no usable rows")
+
+    eval_idx = 0
+    if eval_start_date is not None:
+        eval_idx = matrices.num_dates
+        for index, when in enumerate(matrices.date_list):
+            if when >= eval_start_date:
+                eval_idx = index
+                break
+        if eval_idx >= matrices.num_dates:
+            raise ValueError(
+                f"eval_start_date {eval_start_date} is after the last panel date"
+            )
 
     scores = build_signal_matrix(signals, matrices.date_list, matrices.isins)
 
@@ -527,34 +563,56 @@ def run_event_backtest(
         initial_capital_inr=initial_capital_inr,
         t1_settlement=t1_settlement,
         max_buy_defer_days=max_buy_defer_days,
+        eval_start_index=eval_idx,
     )
-    returns, traded_notional, exposure_total = simulator.run()
+    returns_full, traded_notional, exposure_total = simulator.run()
     simulator.liquidate_for_ledger()
 
-    n_dates = matrices.num_dates
-    years = n_dates / 252.0
-    avg_equity = (
-        simulator.equity_total / float(n_dates) if n_dates > 0 else initial_capital_inr
-    )
+    dates = matrices.date_list[eval_idx:] if eval_idx > 0 else matrices.date_list
+    returns = returns_full[eval_idx:] if eval_idx > 0 else returns_full
+    n_eval_dates = len(dates)
+    years = n_eval_dates / 252.0
+    equity_obs = simulator.exposure_obs
+    if eval_idx > 0:
+        avg_equity = (
+            simulator.equity_total / float(equity_obs)
+            if equity_obs > 0
+            else initial_capital_inr
+        )
+    else:
+        avg_equity = (
+            simulator.equity_total / float(matrices.num_dates)
+            if matrices.num_dates > 0
+            else initial_capital_inr
+        )
     one_way_notional = 0.5 * traded_notional
     annual_turnover = (
         one_way_notional / avg_equity / years if years > 0.0 and avg_equity > 0.0 else 0.0
     )
-    exposure = min(max(exposure_total / float(max(n_dates - 1, 1)), 0.0), 1.0)
+    exposure = min(max(exposure_total / float(max(equity_obs, 1)), 0.0), 1.0)
+    avg_names_held = (
+        float(simulator.names_total / float(equity_obs)) if equity_obs > 0 else 0.0
+    )
+
+    aligned_benchmark = benchmark_returns
+    if eval_idx > 0 and benchmark_returns is not None:
+        candidate_bench = np.asarray(benchmark_returns, dtype=np.float64).reshape(-1)
+        if candidate_bench.size == matrices.num_dates:
+            aligned_benchmark = candidate_bench[eval_idx:]
 
     metrics = compute_metrics(
-        matrices.date_list,
+        dates,
         returns.tolist(),
         trades=simulator.trades,
         annual_turnover=annual_turnover,
         exposure=exposure,
-        benchmark_returns=benchmark_returns,
+        benchmark_returns=aligned_benchmark,
     )
 
     metadata: dict[str, object] = {
         "engine": "tier2_event",
         "num_rebalances": simulator.num_rebalances,
-        "num_dates": n_dates,
+        "num_dates": int(n_eval_dates),
         "num_isins": matrices.num_isins,
         "initial_capital_inr": float(initial_capital_inr),
         "t1_settlement": bool(t1_settlement),
@@ -563,7 +621,12 @@ def run_event_backtest(
         "rebalance_freq": strategy.rebalance_freq,
         "top_n": strategy.top_n,
         "weighting": strategy.weighting,
+        "rebalance_deadband": float(strategy.rebalance_deadband),
+        "exposure": float(exposure),
+        "avg_names_held": float(avg_names_held),
     }
+    if eval_start_date is not None:
+        metadata["eval_start_date"] = eval_start_date.isoformat()
 
     resolved_trial_id = (
         str(trial_id) if trial_id else f"t2-{strategy.name}-{uuid.uuid4().hex[:12]}"
@@ -575,10 +638,10 @@ def run_event_backtest(
         tier="tier2_event",
         cost_profile=cost_profile,
         fill_mode=fill_mode,
-        start_date=matrices.date_list[0],
-        end_date=matrices.date_list[-1],
+        start_date=dates[0],
+        end_date=dates[-1],
         metrics=metrics,
-        daily_dates=list(matrices.date_list),
+        daily_dates=list(dates),
         daily_returns=[float(value) for value in returns],
         trades=list(simulator.trades),
         metadata=metadata,

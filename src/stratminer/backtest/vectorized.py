@@ -36,6 +36,7 @@ from ..types import (
     StrategySpec,
 )
 from .contract import (
+    apply_rebalance_deadband,
     build_target_weights,
     compute_metrics,
     rebalance_signal_indices,
@@ -299,7 +300,8 @@ def _simulate_open(
     targets: np.ndarray,
     buy_rate: float,
     sell_rate: float,
-) -> tuple[np.ndarray, float, float]:
+    start_day: int,
+) -> tuple[np.ndarray, float, float, float, int]:
     """Daily accounting when fills happen at the open of the execution day."""
 
     n_days, n_isins = adj_close.shape
@@ -312,9 +314,14 @@ def _simulate_open(
 
     turnover_total = 0.0
     exposure_total = 0.0
+    names_total = 0.0
+    exposure_obs = 0
     ptr = 0
+    first_day = start_day if start_day > 1 else 1
+    while ptr < n_exec and exec_days[ptr] < first_day:
+        ptr += 1
 
-    for day in range(1, n_days):
+    for day in range(first_day, n_days):
         # Overnight leg: close[day-1] -> open[day] on yesterday's weights.
         for i in range(n_isins):
             overnight[i] = 0.0
@@ -377,6 +384,10 @@ def _simulate_open(
 
             turnover_total += 0.5 * (turnover_buy + turnover_sell)
             exposure_total += exposure
+            for i in range(n_isins):
+                if weights[i] > 1e-6:
+                    names_total += 1.0
+            exposure_obs += 1
             ptr += 1
         else:
             r_day = 0.0
@@ -399,9 +410,12 @@ def _simulate_open(
                     growth = adj_close[day, i] / prev_close
                 weights[i] = weights[i] * growth / denom
                 exposure += weights[i]
+                if weights[i] > 1e-6:
+                    names_total += 1.0
             exposure_total += exposure
+            exposure_obs += 1
 
-    return returns, turnover_total, exposure_total
+    return returns, turnover_total, exposure_total, names_total, exposure_obs
 
 
 @numba.njit(cache=False)
@@ -411,7 +425,8 @@ def _simulate_close(
     targets: np.ndarray,
     buy_rate: float,
     sell_rate: float,
-) -> tuple[np.ndarray, float, float]:
+    start_day: int,
+) -> tuple[np.ndarray, float, float, float, int]:
     """Daily accounting when fills happen at the close of the execution day."""
 
     n_days, n_isins = adj_close.shape
@@ -423,9 +438,14 @@ def _simulate_close(
 
     turnover_total = 0.0
     exposure_total = 0.0
+    names_total = 0.0
+    exposure_obs = 0
     ptr = 0
+    first_day = start_day if start_day > 1 else 1
+    while ptr < n_exec and exec_days[ptr] < first_day:
+        ptr += 1
 
-    for day in range(1, n_days):
+    for day in range(first_day, n_days):
         r_day = 0.0
         for i in range(n_isins):
             weight = weights[i]
@@ -465,8 +485,11 @@ def _simulate_close(
             for i in range(n_isins):
                 weights[i] = targets[ptr, i]
                 exposure += weights[i]
+                if weights[i] > 1e-6:
+                    names_total += 1.0
             turnover_total += 0.5 * (turnover_buy + turnover_sell)
             exposure_total += exposure
+            exposure_obs += 1
             ptr += 1
         else:
             returns[day] = r_day
@@ -474,9 +497,12 @@ def _simulate_close(
             for i in range(n_isins):
                 weights[i] = drifted[i]
                 exposure += weights[i]
+                if weights[i] > 1e-6:
+                    names_total += 1.0
             exposure_total += exposure
+            exposure_obs += 1
 
-    return returns, turnover_total, exposure_total
+    return returns, turnover_total, exposure_total, names_total, exposure_obs
 
 
 # ---------------------------------------------------------------------------
@@ -489,12 +515,17 @@ def _plan_targets(
     scores: np.ndarray,
     strategy: StrategySpec,
     shift: int,
+    start_signal_index: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Pre-compute the target weight vector for every execution day.
 
     The plan tracks each name's entry index purely from *selection* (not from
     prices), which is exactly what Tier 2's ledger does, so both tiers apply the
     ``min_holding_days`` stickiness to the same holdings.
+
+    ``start_signal_index`` discards every rebalance signal before the evaluation
+    start. That lets a warmup panel generate signals while the portfolio itself
+    starts from cash on ``eval_start_date``.
     """
 
     n_dates, n_isins = scores.shape
@@ -505,6 +536,8 @@ def _plan_targets(
     targets: list[np.ndarray] = []
 
     for signal_idx in rebalance_signal_indices(matrices.date_list, strategy.rebalance_freq):
+        if signal_idx < start_signal_index:
+            continue
         exec_idx = signal_idx + shift
         if exec_idx >= n_dates:
             continue
@@ -525,6 +558,9 @@ def _plan_targets(
             max_weight=strategy.max_weight,
             min_holding_days=strategy.min_holding_days,
             blocked=matrices.limit_lock_mask[signal_idx],
+        )
+        target = apply_rebalance_deadband(
+            target, current, strategy.rebalance_deadband
         )
 
         exec_days.append(exec_idx)
@@ -571,8 +607,14 @@ def run_vectorized_backtest(
     initial_capital_inr: float = 1_000_000.0,
     trial_id: str | None = None,
     benchmark_returns: np.ndarray | None = None,
+    eval_start_date: date | None = None,
 ) -> BacktestResult:
-    """Run one Tier 1 vectorised backtest and return a full result contract."""
+    """Run one Tier 1 vectorised backtest and return a full result contract.
+
+    ``eval_start_date`` keeps the warmup panel available for signal history while
+    forcing the portfolio to begin in cash on that date. If it is ``None`` or the
+    first panel date already satisfies it, behaviour is unchanged.
+    """
 
     if initial_capital_inr <= 0.0:
         raise ValueError("initial_capital_inr must be positive")
@@ -589,6 +631,18 @@ def run_vectorized_backtest(
     if n_dates == 0 or n_isins == 0:
         raise ValueError("panel matrices are empty")
 
+    eval_idx = 0
+    if eval_start_date is not None:
+        eval_idx = n_dates
+        for index, when in enumerate(matrices.date_list):
+            if when >= eval_start_date:
+                eval_idx = index
+                break
+        if eval_idx >= n_dates:
+            raise ValueError(
+                f"eval_start_date {eval_start_date} is after the last panel date"
+            )
+
     scores = build_signal_matrix(signals, matrices.date_list, matrices.isins)
 
     profile = costs_config.get_profile(cost_profile)
@@ -602,42 +656,78 @@ def run_vectorized_backtest(
     )
 
     exec_days, targets = _plan_targets(
-        matrices, scores, strategy, _FILL_SHIFT[fill_mode]
+        matrices,
+        scores,
+        strategy,
+        _FILL_SHIFT[fill_mode],
+        start_signal_index=eval_idx,
     )
 
     if fill_mode == "next_close":
-        returns, turnover_total, exposure_total = _simulate_close(
-            matrices.adj_close, exec_days, targets, buy_rate, sell_rate
+        (
+            full_returns,
+            turnover_total,
+            exposure_total,
+            names_total,
+            exposure_obs,
+        ) = _simulate_close(
+            matrices.adj_close,
+            exec_days,
+            targets,
+            buy_rate,
+            sell_rate,
+            eval_idx,
         )
     else:
-        returns, turnover_total, exposure_total = _simulate_open(
+        (
+            full_returns,
+            turnover_total,
+            exposure_total,
+            names_total,
+            exposure_obs,
+        ) = _simulate_open(
             matrices.adj_open,
             matrices.adj_close,
             exec_days,
             targets,
             buy_rate,
             sell_rate,
+            eval_idx,
         )
 
-    n_periods = max(n_dates - 1, 1)
-    years = n_dates / 252.0
+    dates = matrices.date_list[eval_idx:] if eval_idx > 0 else matrices.date_list
+    returns = full_returns[eval_idx:] if eval_idx > 0 else full_returns
+    n_eval_dates = len(dates)
+    years = n_eval_dates / 252.0
     annual_turnover = (turnover_total / years) if years > 0.0 else 0.0
+    if eval_idx > 0:
+        n_periods = max(exposure_obs, 1)
+    else:
+        n_periods = max(n_dates - 1, 1)
     exposure = min(max(exposure_total / float(n_periods), 0.0), 1.0)
+    avg_names_held = (
+        float(names_total / float(exposure_obs)) if exposure_obs > 0 else 0.0
+    )
 
-    dates = matrices.date_list
+    aligned_benchmark = benchmark_returns
+    if eval_idx > 0 and benchmark_returns is not None:
+        candidate_bench = np.asarray(benchmark_returns, dtype=np.float64).reshape(-1)
+        if candidate_bench.size == n_dates:
+            aligned_benchmark = candidate_bench[eval_idx:]
+
     metrics = compute_metrics(
         dates,
         returns.tolist(),
         trades=None,
         annual_turnover=annual_turnover,
         exposure=exposure,
-        benchmark_returns=benchmark_returns,
+        benchmark_returns=aligned_benchmark,
     )
 
     metadata: dict[str, object] = {
         "engine": "tier1_vectorized",
         "num_rebalances": int(exec_days.size),
-        "num_dates": n_dates,
+        "num_dates": int(n_eval_dates),
         "num_isins": n_isins,
         "initial_capital_inr": float(initial_capital_inr),
         "buy_rate_bps": float(buy_rate * 10_000.0),
@@ -646,7 +736,12 @@ def run_vectorized_backtest(
         "rebalance_freq": strategy.rebalance_freq,
         "top_n": strategy.top_n,
         "weighting": strategy.weighting,
+        "rebalance_deadband": float(strategy.rebalance_deadband),
+        "exposure": float(exposure),
+        "avg_names_held": float(avg_names_held),
     }
+    if eval_start_date is not None:
+        metadata["eval_start_date"] = eval_start_date.isoformat()
 
     return BacktestResult(
         trial_id=_resolve_trial_id(trial_id, strategy),
