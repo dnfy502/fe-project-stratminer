@@ -1,0 +1,6 @@
+name = "StratMinerProofs"
+version = "0.1.0"
+defaultTargets = ["StratMinerProofs"]
+
+[[lean_lib]]
+name = "StratMinerProofs"
