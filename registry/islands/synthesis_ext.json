@@ -1,0 +1,9 @@
+{
+  "island": "synthesis_ext",
+  "agent": "ds-synth-1",
+  "status": "done",
+  "step": 16,
+  "max_steps": 40,
+  "current_action": "Done: flagship t1-fuse_v3_rp_lo-5ffe5eeb8f22 verified 7/8 - base SR 2.242, stress 2.004, trimmed 1.336, CAGR 16.8%, MaxDD -8.6%, 2022 +0.8%, turnover 2.75x; only PBO (experiment-wide, 0.317) fails",
+  "updated_at": "2026-12-01T23:58:04Z"
+}

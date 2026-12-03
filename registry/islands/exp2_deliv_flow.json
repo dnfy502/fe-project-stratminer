@@ -1,0 +1,28 @@
+{
+  "island": "exp2_deliv_flow",
+  "agent": "ds-e2-deliv",
+  "status": "done",
+  "step": 12,
+  "max_steps": 35,
+  "current_action": "Done: deliv_softflow_m12 is 10/10 PASS (base 1.465 / stress 1.303 / trimmed 0.667 / DD -32.2% / exposure 96%). Signed-CLV flow tilt is the winning mechanism; hold90 variant improves trimmed 0.752 and stress 1.353 but PBO instability blocks it.",
+  "updated_at": "2026-12-02T14:22:39Z",
+  "best_trial": "t1-deliv_softflow_m12-3fdc784625ee",
+  "best_metrics": {
+    "base_sharpe": 1.465,
+    "stress_sharpe": 1.303,
+    "trimmed_sharpe": 0.667,
+    "max_drawdown": -0.322,
+    "exposure": 0.962,
+    "gates": "10/10 PASS"
+  },
+  "alternates": [
+    {
+      "trial": "t1-deliv_softflow_m12_hold90-4564b6b8cfeb",
+      "note": "trimmed 0.752, stress 1.353, turnover 2.55x, fails pbo 0.655"
+    },
+    {
+      "trial": "t1-deliv_trend_m14-cdc05e67a712",
+      "note": "best DD -26.3% via 50d trend brake, but 2022 negative and trimmed 0.306"
+    }
+  ]
+}

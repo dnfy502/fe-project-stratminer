@@ -1,0 +1,9 @@
+{
+  "island": "delivery_flow",
+  "agent": "ds-deliv-1",
+  "status": "done",
+  "step": 34,
+  "max_steps": 100,
+  "current_action": "Done: delivery-money surge book (monthly, 10 names, money-z 0.7) passes all strategy-level Tier 2 gates - base Sharpe 1.63, stress 1.50, trimmed Sharpe 0.91, DSR 0.995; only experiment-level PBO fails",
+  "updated_at": "2026-12-01T23:35:45Z"
+}

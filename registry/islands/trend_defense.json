@@ -1,0 +1,9 @@
+{
+  "island": "trend_defense",
+  "agent": "ds-trend-1",
+  "status": "done",
+  "step": 15,
+  "max_steps": 100,
+  "current_action": "Stopped at 27 trials: passive-universe calibration proves the trim gate (per-position Sharpe >= 0.5) is unreachable for long-only NSE trend selection at this sample. Best trimmed = 0.254 vs market ceiling 0.228.",
+  "updated_at": "2026-12-01T22:14:52Z"
+}

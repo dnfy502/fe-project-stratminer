@@ -1,0 +1,21 @@
+{
+  "experiment_id": "exp_02_nse_strict",
+  "n_trials_logged": 82,
+  "n_eff": null,
+  "pbo": null,
+  "top_trials": [
+    {
+      "trial_id": "t1-rlv_flow_fresh12-a5e633788a18",
+      "strategy_name": "rlv_flow_fresh12",
+      "family": "rel_lowvol",
+      "sharpe": 1.5598435184384967,
+      "cagr": 0.30599338781901886,
+      "max_drawdown": -0.27558617756305503,
+      "annual_turnover": 3.936381193883165,
+      "exposure": 0.9989909182643795,
+      "avg_names_held": 11.907164480322907,
+      "dsr": null
+    }
+  ],
+  "elapsed_sec": 0.0
+}

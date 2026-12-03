@@ -1,0 +1,19 @@
+{
+  "experiment_id": "exp_01_nse_medium_term",
+  "n_trials_logged": 194,
+  "n_eff": null,
+  "pbo": null,
+  "top_trials": [
+    {
+      "trial_id": "t1-fuse_brdyn-a097d41767cc",
+      "strategy_name": "fuse_brdyn",
+      "family": "synthesis_ext",
+      "sharpe": 2.536815248064501,
+      "cagr": 0.20425810930280303,
+      "max_drawdown": -0.08045176288174827,
+      "annual_turnover": 2.7472890544361257,
+      "dsr": null
+    }
+  ],
+  "elapsed_sec": 0.0
+}

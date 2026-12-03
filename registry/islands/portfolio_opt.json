@@ -1,0 +1,9 @@
+{
+  "island": "portfolio_opt",
+  "agent": "ds-portopt-1",
+  "status": "done",
+  "step": 56,
+  "max_steps": 100,
+  "current_action": "Done: low-vol risk-adjusted-drift books clear the top-5pct trim gate (trimmed SR 1.23 vs base 1.88, 7/8 gates). Only global CSCV PBO (0.54, matrix-level over 160 trials) blocks 6/6; further trials only add correlated columns and raise it.",
+  "updated_at": "2026-12-01T23:20:45Z"
+}

@@ -1,0 +1,395 @@
+{
+  "trial_id": "t1-passive_invvol-5c7b4695ab80",
+  "strategy": {
+    "name": "passive_invvol",
+    "family": "trend_defense",
+    "params": {
+      "min_history": 260
+    },
+    "rebalance_freq": "M",
+    "top_n": 250,
+    "weighting": "inv_vol",
+    "max_weight": 0.05,
+    "min_holding_days": 20,
+    "long_only": true
+  },
+  "overall_passed": false,
+  "dsr": 0.9463167744292803,
+  "n_eff": 2.0,
+  "pbo": 0.8606837606837607,
+  "causality_passed": true,
+  "cost_regime_metrics": {
+    "gross": {
+      "cagr": 0.16256685374128965,
+      "ann_vol": 0.11937692938525434,
+      "sharpe": 1.3221440105809827,
+      "sortino": 1.764773853677747,
+      "calmar": 0.8732362603097897,
+      "max_drawdown": -0.18616594515167906,
+      "max_dd_duration_days": 592,
+      "annual_turnover": 1.9858900971049802,
+      "avg_holding_days": 323.30397367755,
+      "win_rate": 0.6762844849405214,
+      "profit_factor": 3.395915554443666,
+      "payoff_ratio": 1.6242440413843582,
+      "exposure": 0.6242563301821131,
+      "num_trades": 3951,
+      "total_return": 0.8082506557877001,
+      "benchmark_cagr": null,
+      "excess_cagr": null,
+      "beta": null,
+      "alpha": null
+    },
+    "statutory": {
+      "cagr": 0.14443335422246215,
+      "ann_vol": 0.11877766635909438,
+      "sharpe": 1.1957887575620203,
+      "sortino": 1.586330809897921,
+      "calmar": 0.7279647281846824,
+      "max_drawdown": -0.19840707747287978,
+      "max_dd_duration_days": 610,
+      "annual_turnover": 1.9745134648955691,
+      "avg_holding_days": 320.6258572517145,
+      "win_rate": 0.6385572771145542,
+      "profit_factor": 2.9812749821069318,
+      "payoff_ratio": 1.6874917659260797,
+      "exposure": 0.6211984919544632,
+      "num_trades": 3937,
+      "total_return": 0.6998456676029725,
+      "benchmark_cagr": null,
+      "excess_cagr": null,
+      "beta": null,
+      "alpha": null
+    },
+    "base": {
+      "cagr": 0.12778002152899362,
+      "ann_vol": 0.11844175249981335,
+      "sharpe": 1.0750215715131033,
+      "sortino": 1.4194485734562885,
+      "calmar": 0.6213135764219412,
+      "max_drawdown": -0.2056610806170711,
+      "max_dd_duration_days": 637,
+      "annual_turnover": 1.9605216212410614,
+      "avg_holding_days": 318.84451759939225,
+      "win_rate": 0.618890858445176,
+      "profit_factor": 2.632575737063241,
+      "payoff_ratio": 1.6211237660720859,
+      "exposure": 0.6195122650009928,
+      "num_trades": 3949,
+      "total_return": 0.6046285425890743,
+      "benchmark_cagr": null,
+      "excess_cagr": null,
+      "beta": null,
+      "alpha": null
+    },
+    "stress": {
+      "cagr": 0.10947912165769466,
+      "ann_vol": 0.11830742080190705,
+      "sharpe": 0.9377614180551889,
+      "sortino": 1.232016460717117,
+      "calmar": 0.505040045730741,
+      "max_drawdown": -0.2167731501356286,
+      "max_dd_duration_days": 674,
+      "annual_turnover": 1.9488151738858934,
+      "avg_holding_days": 319.2339882623118,
+      "win_rate": 0.5983669303393723,
+      "profit_factor": 2.301415121140088,
+      "payoff_ratio": 1.5447451602023448,
+      "exposure": 0.6174260329406599,
+      "num_trades": 3919,
+      "total_return": 0.504640630184952,
+      "benchmark_cagr": null,
+      "excess_cagr": null,
+      "beta": null,
+      "alpha": null
+    }
+  },
+  "trimmed_metrics": {
+    "cagr": 0.06409126795104325,
+    "ann_vol": 0.0003131140933255039,
+    "sharpe": 0.1732369995407335,
+    "sortino": 0.2175547314913571,
+    "calmar": 0.9385416778563687,
+    "max_drawdown": -0.06828814261869313,
+    "max_dd_duration_days": 550,
+    "annual_turnover": 0.0,
+    "avg_holding_days": 307.4142895227939,
+    "win_rate": 0.5987736603572381,
+    "profit_factor": 1.7434371350216076,
+    "payoff_ratio": 1.1682426038323772,
+    "exposure": 1.0,
+    "num_trades": 3751,
+    "total_return": 0.2814271607055341,
+    "benchmark_cagr": null,
+    "excess_cagr": null,
+    "beta": null,
+    "alpha": null
+  },
+  "delay_metrics": {
+    "next_open": {
+      "cagr": 0.12778002152899362,
+      "ann_vol": 0.11844175249981335,
+      "sharpe": 1.0750215715131033,
+      "sortino": 1.4194485734562885,
+      "calmar": 0.6213135764219412,
+      "max_drawdown": -0.2056610806170711,
+      "max_dd_duration_days": 637,
+      "annual_turnover": 1.9605216212410614,
+      "avg_holding_days": 318.84451759939225,
+      "win_rate": 0.618890858445176,
+      "profit_factor": 2.632575737063241,
+      "payoff_ratio": 1.6211237660720859,
+      "exposure": 0.6195122650009928,
+      "num_trades": 3949,
+      "total_return": 0.6046285425890743,
+      "benchmark_cagr": null,
+      "excess_cagr": null,
+      "beta": null,
+      "alpha": null
+    },
+    "next_close": {
+      "cagr": 0.12595344042637857,
+      "ann_vol": 0.1183026559880666,
+      "sharpe": 1.0624391212563387,
+      "sortino": 1.4014497089672997,
+      "calmar": 0.6256030305873335,
+      "max_drawdown": -0.20133125043868472,
+      "max_dd_duration_days": 626,
+      "annual_turnover": 1.9566285140963275,
+      "avg_holding_days": 319.9906186612576,
+      "win_rate": 0.6217038539553753,
+      "profit_factor": 2.6205195970751407,
+      "payoff_ratio": 1.5945412882692127,
+      "exposure": 0.6191678082858317,
+      "num_trades": 3944,
+      "total_return": 0.5944325226570553,
+      "benchmark_cagr": null,
+      "excess_cagr": null,
+      "beta": null,
+      "alpha": null
+    },
+    "t2_open": {
+      "cagr": 0.12636046125876693,
+      "ann_vol": 0.1176047871858569,
+      "sharpe": 1.071106151458317,
+      "sortino": 1.4161968775847344,
+      "calmar": 0.6297609965078009,
+      "max_drawdown": -0.20064828079139652,
+      "max_dd_duration_days": 625,
+      "annual_turnover": 1.9073810079018816,
+      "avg_holding_days": 323.8528350515464,
+      "win_rate": 0.6247422680412371,
+      "profit_factor": 2.660306281544811,
+      "payoff_ratio": 1.5979397466704806,
+      "exposure": 0.6154218863079286,
+      "num_trades": 3880,
+      "total_return": 0.5967003273555118,
+      "benchmark_cagr": null,
+      "excess_cagr": null,
+      "beta": null,
+      "alpha": null
+    }
+  },
+  "regime_breakdown": {
+    "2020": {
+      "cagr": 0.0,
+      "sharpe": 0.0,
+      "max_drawdown": 0.0,
+      "total_return": 0.0,
+      "n_days": 250.0
+    },
+    "2021": {
+      "cagr": 0.2557264857703303,
+      "sharpe": 1.7965057497576125,
+      "max_drawdown": -0.09946439230971298,
+      "total_return": 0.2511958398462568,
+      "n_days": 248.0
+    },
+    "2022": {
+      "cagr": -0.021304306306144993,
+      "sharpe": -0.04528952615178225,
+      "max_drawdown": -0.1933166987705068,
+      "total_return": -0.020969713559347403,
+      "n_days": 248.0
+    },
+    "2023": {
+      "cagr": 0.3200889104717488,
+      "sharpe": 2.71805269657368,
+      "max_drawdown": -0.09342671189402743,
+      "total_return": 0.30994509892336963,
+      "n_days": 245.0
+    },
+    "years": {
+      "2020": {
+        "cagr": 0.0,
+        "sharpe": 0.0,
+        "max_drawdown": 0.0,
+        "total_return": 0.0,
+        "n_days": 250.0
+      },
+      "2021": {
+        "cagr": 0.2557264857703303,
+        "sharpe": 1.7965057497576125,
+        "max_drawdown": -0.09946439230971298,
+        "total_return": 0.2511958398462568,
+        "n_days": 248.0
+      },
+      "2022": {
+        "cagr": -0.021304306306144993,
+        "sharpe": -0.04528952615178225,
+        "max_drawdown": -0.1933166987705068,
+        "total_return": -0.020969713559347403,
+        "n_days": 248.0
+      },
+      "2023": {
+        "cagr": 0.3200889104717488,
+        "sharpe": 2.71805269657368,
+        "max_drawdown": -0.09342671189402743,
+        "total_return": 0.30994509892336963,
+        "n_days": 245.0
+      }
+    },
+    "regimes": {
+      "bull": {
+        "cagr": 0.21730650427477327,
+        "sharpe": 1.8051863050166048,
+        "max_drawdown": -0.10893553240655465,
+        "total_return": 0.8265099658788895,
+        "n_days": 772.0
+      },
+      "bear_sideways": {
+        "cagr": -0.15213420356039242,
+        "sharpe": -1.135584387624729,
+        "max_drawdown": -0.17221463617249044,
+        "total_return": -0.13190730970478648,
+        "n_days": 216.0
+      }
+    },
+    "bull": {
+      "cagr": 0.21730650427477327,
+      "sharpe": 1.8051863050166048,
+      "max_drawdown": -0.10893553240655465,
+      "total_return": 0.8265099658788895,
+      "n_days": 772.0
+    },
+    "bear_sideways": {
+      "cagr": -0.15213420356039242,
+      "sharpe": -1.135584387624729,
+      "max_drawdown": -0.17221463617249044,
+      "total_return": -0.13190730970478648,
+      "n_days": 216.0
+    },
+    "benchmark_available": true
+  },
+  "gates": [
+    {
+      "name": "causality_perturbation",
+      "passed": true,
+      "status": "PASS",
+      "summary": "pre-cutoff signals are invariant to future data corruption",
+      "details": {
+        "cutoffs": [
+          "2021-08-05",
+          "2022-10-17"
+        ],
+        "max_abs_diff": 0.0,
+        "max_abs_diff@2021-08-05": 0.0,
+        "max_abs_diff@2022-10-17": 0.0
+      }
+    },
+    {
+      "name": "trim_top_trades",
+      "passed": false,
+      "status": "FAIL",
+      "summary": "edge collapses without top 198/3949 trades (sharpe 0.17)",
+      "details": {
+        "trim_pct": 0.05,
+        "n_trades": 3949,
+        "n_trimmed": 198,
+        "removed_net_pnl": 323201.3818835421,
+        "trimmed_sharpe": 0.1732369995407335,
+        "trimmed_total_return": 0.2814271607055341,
+        "min_trimmed_sharpe": 0.5
+      }
+    },
+    {
+      "name": "execution_delay",
+      "passed": true,
+      "status": "PASS",
+      "summary": "edge survives T+2 execution (100% of next_open sharpe)",
+      "details": {
+        "next_open": {
+          "sharpe": 1.0750215715131033,
+          "cagr": 0.12778002152899362
+        },
+        "next_close": {
+          "sharpe": 1.0624391212563387,
+          "cagr": 0.12595344042637857
+        },
+        "t2_open": {
+          "sharpe": 1.071106151458317,
+          "cagr": 0.12636046125876693
+        },
+        "t2_vs_next_open_ratio": 0.9963578218720993
+      }
+    },
+    {
+      "name": "parameter_stability",
+      "passed": true,
+      "status": "PASS",
+      "summary": "100% of neighbours keep a positive Sharpe",
+      "details": {
+        "n_neighbors": 2,
+        "positive_fraction": 1.0,
+        "neighbor_sharpes": {
+          "neighbor_0": 1.3936916112484277,
+          "neighbor_1": 0.9323614396014833
+        },
+        "median_sharpe": 1.1630265254249554
+      }
+    },
+    {
+      "name": "base_cost_sharpe",
+      "passed": true,
+      "status": "PASS",
+      "summary": "base cost sharpe 1.08 vs threshold 0.00",
+      "details": {
+        "sharpe": 1.0750215715131033,
+        "threshold": 0.0
+      }
+    },
+    {
+      "name": "min_trades",
+      "passed": true,
+      "status": "PASS",
+      "summary": "3949 trades vs minimum 30",
+      "details": {
+        "num_trades": 3949,
+        "min_trades": 30
+      }
+    },
+    {
+      "name": "dsr",
+      "passed": false,
+      "status": "FAIL",
+      "summary": "DSR 0.946 vs minimum 0.95",
+      "details": {
+        "dsr": 0.9463167744292803,
+        "n_eff": 2.0,
+        "observed_sr_ann": 1.0750215715131033,
+        "expected_max_sr_ann": 0.22629178395861507
+      }
+    },
+    {
+      "name": "pbo",
+      "passed": false,
+      "status": "FAIL",
+      "summary": "PBO 0.861 vs maximum 0.30",
+      "details": {
+        "pbo": 0.8606837606837607,
+        "n_blocks": 16,
+        "n_combinations": 12870
+      }
+    }
+  ]
+}

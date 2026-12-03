@@ -1,0 +1,9 @@
+{
+  "island": "exp2_multi_factor",
+  "agent": "ds-e2-mfactor",
+  "status": "mining",
+  "step": 20,
+  "max_steps": 35,
+  "current_action": "Step 20: price-only quality compounder core (low vol, IR, downside vol, low beta; no delivery data) as an independent PBO column",
+  "updated_at": "2026-12-02T14:33:09Z"
+}

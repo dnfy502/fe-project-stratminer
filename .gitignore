@@ -4,8 +4,11 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 /data/
-/registry/
-/reports/
+registry/.*.lock
+registry/*.lock
+registry/*.tmp
+registry/*-wal
+registry/*-shm
 .env
 .kite_token_cache.json
 *.egg-info/

@@ -1,0 +1,9 @@
+{
+  "island": "mean_reversion",
+  "agent": "ds-meanrev-1",
+  "status": "done",
+  "step": 28,
+  "max_steps": 100,
+  "current_action": "Done: 28 trials, 3 Tier-2 verifications. Best base-cost Sharpe 0.65 (5/8 gates). Cost-per-turnover (~0.13 Sharpe/unit) vs trim-gate hold-length requirement (~20d => turnover ~12) makes 6/6 jointly infeasible at Rs 10 lakh.",
+  "updated_at": "2026-12-01T22:43:12Z"
+}
