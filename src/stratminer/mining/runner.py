@@ -16,7 +16,6 @@ Its job is to make the honest path the easy path:
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import importlib.util
 import json
@@ -32,6 +31,11 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
 
 import numpy as np
 import polars as pl
@@ -155,6 +159,10 @@ def _backtest_queue_slot(
     parallel agents so memory stays bounded. The OS kernel automatically
     releases the lock if a worker exits or is killed.
     """
+
+    if fcntl is None:
+        yield 0
+        return
 
     slots = max(1, int(max_slots)) if max_slots is not None else _resolve_max_concurrent_backtests()
     lock_dir.mkdir(parents=True, exist_ok=True)

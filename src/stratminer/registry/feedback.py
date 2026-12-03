@@ -13,13 +13,17 @@ mid-write) is simply skipped.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import secrets
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
 
 __all__ = [
     "FEEDBACK_CATEGORIES",
@@ -108,14 +112,16 @@ def append_feedback(
     line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
 
     with lock_path.open("a+", encoding="utf-8") as lock_handle:
-        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
         try:
             with data_path.open("a", encoding="utf-8") as handle:
                 handle.write(line)
                 handle.flush()
                 os.fsync(handle.fileno())
         finally:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+            if fcntl is not None:
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
     return record
 
