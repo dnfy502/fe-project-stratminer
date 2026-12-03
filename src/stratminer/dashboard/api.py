@@ -10,8 +10,10 @@ raising.
 
 from __future__ import annotations
 
+import difflib
 import json
 import math
+import os
 import re
 import sqlite3
 from datetime import UTC, date, datetime
@@ -41,6 +43,145 @@ _GATE_ORDER = (
 )
 _VERIFIED_EVENTS = {"verify", "verified", "verification"}
 _MINED_EVENTS = {"mine", "mined", "mine_candidate", "candidate", "log_trial"}
+
+# -- OpenCode live-session reader -------------------------------------------
+_OPENCODE_SCAN_LIMIT = 200
+_OPENCODE_LIVE_BUSY_WINDOW_MS = 600_000
+_OPENCODE_LIVE_RECENT_WINDOW_MS = 45_000
+_OPENCODE_DEFAULT_DB = Path(".local") / "share" / "opencode" / "opencode.db"
+_ACTIVE_HEARTBEAT_STATUSES = {
+    "mining",
+    "verifying",
+    "verification",
+    "researching",
+    "research",
+    "scoring",
+    "running",
+    "busy",
+    "exploring",
+    "planning",
+    "live",
+}
+
+# Tokens that must never reach the browser: bearer headers, provider keys and
+# webhook secrets. The replacement keeps the surrounding command readable.
+_TOKEN_SECRET_PATTERNS = (
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{6,}"),
+    re.compile(r"\bsk-[A-Za-z0-9._\-]{6,}"),
+    re.compile(r"\bghp_[A-Za-z0-9_]{6,}"),
+    re.compile(r"\bAIza[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{5,}"),
+)
+_KEY_VALUE_SECRET_RE = re.compile(
+    r"(?i)\b([A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASS(?:WORD)?|AUTH(?:ORIZATION)?|COOKIE|"
+    r"PRIVATE_KEY)[A-Z0-9_]*)\s*([:=])\s*(['\"]?)[^\s'\",;]{6,}\3"
+)
+_INLINE_SECRET_FLAG_RE = re.compile(
+    r"(?i)(--(?:token|api-key|apikey|password|secret|auth)\s+)(['\"]?)[^\s'\"]{4,}\2"
+)
+_INLINE_AUTH_RE = re.compile(r"(?i)(authorization\s*:\s*)\S+")
+
+
+def _redact_secrets(text: str) -> str:
+    """Scrub bearer tokens, provider keys and ``KEY=value`` credentials."""
+
+    redacted = str(text)
+    for pattern in _TOKEN_SECRET_PATTERNS:
+        redacted = pattern.sub("<REDACTED>", redacted)
+    redacted = _KEY_VALUE_SECRET_RE.sub(r"\1\2<REDACTED>", redacted)
+    redacted = _INLINE_SECRET_FLAG_RE.sub(r"\1<REDACTED>", redacted)
+    redacted = _INLINE_AUTH_RE.sub(r"\1<REDACTED>", redacted)
+    return redacted
+
+
+def _truncate(value: Any, limit: int) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    if len(text) <= limit:
+        return text
+    if limit <= 1:
+        return text[:limit]
+    return text[: limit - 1].rstrip() + "…"
+
+
+def _code_excerpt(value: Any, max_lines: int, max_chars: int) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    if not text.strip():
+        return None
+    excerpt = "\n".join(text.splitlines()[:max_lines])
+    return _truncate(excerpt, max_chars)
+
+
+def _unified_diff(
+    before: Any,
+    after: Any,
+    *,
+    path: str | None = None,
+    max_lines: int = 35,
+    max_chars: int = 1600,
+) -> str | None:
+    diff_lines = list(
+        difflib.unified_diff(
+            str(before or "").splitlines(),
+            str(after or "").splitlines(),
+            fromfile=path or "before",
+            tofile=path or "after",
+            lineterm="",
+            n=2,
+        )
+    )
+    if not diff_lines:
+        return None
+    return _truncate("\n".join(diff_lines[:max_lines]), max_chars)
+
+
+def _token_pattern(value: str | None) -> re.Pattern[str] | None:
+    normalized = (value or "").strip()
+    if not normalized or normalized.lower() == "default":
+        return None
+    return re.compile(
+        r"(?<![A-Za-z0-9_])" + re.escape(normalized) + r"(?![A-Za-z0-9_])",
+        re.IGNORECASE,
+    )
+
+
+def _stream_event(
+    *,
+    event_id: str,
+    kind: str,
+    title: str,
+    timestamp: Any,
+    status: str = "info",
+    text: Any = None,
+    command: Any = None,
+    output: Any = None,
+    file_path: Any = None,
+    code_preview: Any = None,
+    trial_id: Any = None,
+    strategy_name: Any = None,
+    sharpe: Any = None,
+) -> dict[str, Any]:
+    """One normalized agent-stream event (secrets are scrubbed on finalize)."""
+
+    return {
+        "id": event_id,
+        "seq": 0,
+        "kind": kind,
+        "title": title,
+        "timestamp": timestamp,
+        "status": status,
+        "text": text,
+        "command": command,
+        "output": output,
+        "file_path": file_path,
+        "code_preview": code_preview,
+        "trial_id": trial_id,
+        "strategy_name": strategy_name,
+        "sharpe": sharpe,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -180,12 +321,27 @@ def _fmt_number(value: Any, digits: int = 2) -> str:
 class DashboardDataProvider:
     """Read-only view over the registry, returns, reports and heartbeats."""
 
-    def __init__(self, project_root: Path, experiment_id: str | None = None) -> None:
+    def __init__(
+        self,
+        project_root: Path,
+        experiment_id: str | None = None,
+        opencode_db_path: Path | None = None,
+    ) -> None:
         self.project_root = Path(project_root)
         self.registry_dir = self.project_root / "registry"
         self.reports_dir = self.project_root / "reports"
         self.db_path = self.registry_dir / "trials.sqlite"
         self._experiment_id = experiment_id or self._discover_experiment_id()
+        self.opencode_db_path = self._resolve_opencode_db_path(opencode_db_path)
+
+    @staticmethod
+    def _resolve_opencode_db_path(explicit: Path | None) -> Path:
+        if explicit is not None:
+            return Path(explicit)
+        env_value = os.environ.get("STRATMINER_OPENCODE_DB")
+        if env_value:
+            return Path(env_value).expanduser()
+        return Path.home() / _OPENCODE_DEFAULT_DB
 
     # -- identity ----------------------------------------------------------
     @property
@@ -824,12 +980,777 @@ class DashboardDataProvider:
         )
         return _jsonable(detail)
 
+    # -- OpenCode live-session reader --------------------------------------
+    def _opencode_query(self, sql: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
+        """Read-only query against OpenCode's v2 SQLite DB, never raising."""
+
+        path = Path(self.opencode_db_path)
+        if not path.is_file():
+            return []
+        try:
+            uri = path.resolve().as_uri() + "?mode=ro"
+            connection = sqlite3.connect(uri, uri=True, timeout=3.0)
+        except (sqlite3.Error, OSError, ValueError):
+            return []
+        try:
+            connection.row_factory = sqlite3.Row
+            try:
+                return connection.execute(sql, params).fetchall()
+            except sqlite3.Error:
+                return []
+        finally:
+            connection.close()
+
+    def _opencode_session_rows(self) -> list[sqlite3.Row]:
+        return self._opencode_query(
+            "SELECT id, title, directory, model, agent, time_created, time_updated, "
+            "time_busy, time_idle, idle_outcome FROM session_v2 "
+            "ORDER BY time_updated DESC LIMIT ?",
+            (_OPENCODE_SCAN_LIMIT,),
+        )
+
+    @staticmethod
+    def _opencode_is_live(row: Any, now_ms: int) -> bool:
+        time_updated = _as_int(row["time_updated"]) or 0
+        time_busy = _as_int(row["time_busy"])
+        time_idle = _as_int(row["time_idle"])
+        busy_live = (
+            time_busy is not None
+            and (time_idle is None or time_busy > time_idle)
+            and now_ms - time_updated <= _OPENCODE_LIVE_BUSY_WINDOW_MS
+        )
+        return busy_live or now_ms - time_updated <= _OPENCODE_LIVE_RECENT_WINDOW_MS
+
+    def _opencode_directory_relevant(self, directory: Any) -> bool:
+        if not directory:
+            return False
+        text = str(directory)
+        try:
+            project = self.project_root.resolve()
+        except (OSError, RuntimeError):
+            project = self.project_root
+        try:
+            resolved = Path(text).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            resolved = None
+        if resolved is not None and (
+            resolved == project or project in resolved.parents or resolved in project.parents
+        ):
+            return True
+        lowered = text.lower()
+        markers = {"stratminer", project.name.lower(), project.parent.name.lower()}
+        return any(marker and marker in lowered for marker in markers)
+
+    def _opencode_mentions(self, session_id: str, patterns: list[re.Pattern[str]]) -> bool:
+        if not patterns:
+            return False
+        rows = self._opencode_query(
+            "SELECT p.data FROM session_part p JOIN session_message m "
+            "ON m.id = p.message_id "
+            "WHERE p.session_id = ? AND m.type = 'assistant' AND p.type = 'tool' "
+            "ORDER BY m.seq DESC, p.ordinal DESC LIMIT 30",
+            (session_id,),
+        )
+        for row in rows:
+            payload = row["data"]
+            text = payload if isinstance(payload, str) else json.dumps(_jsonable(payload))
+            if any(pattern.search(text) for pattern in patterns):
+                return True
+        return False
+
+    def _match_opencode_session(
+        self, island: str | None, agent: str | None
+    ) -> dict[str, Any] | None:
+        sessions = self._opencode_session_rows()
+        if not sessions:
+            return None
+
+        island_pattern = _token_pattern(island)
+        agent_pattern = _token_pattern(agent)
+        patterns = [pattern for pattern in (island_pattern, agent_pattern) if pattern is not None]
+        now_ms = int(datetime.now(UTC).timestamp() * 1000)
+
+        candidates: list[dict[str, Any]] = []
+        for row in sessions:
+            title = str(row["title"] or "")
+            title_score = 0
+            if island_pattern is not None and island_pattern.search(title):
+                title_score += 100
+            if agent_pattern is not None and agent_pattern.search(title):
+                title_score += 80
+            directory_relevant = self._opencode_directory_relevant(row["directory"])
+            candidates.append(
+                {
+                    "row": dict(row),
+                    "score": title_score + (25 if directory_relevant else 0),
+                    "title_score": title_score,
+                    "directory_relevant": directory_relevant,
+                    "is_live": self._opencode_is_live(row, now_ms),
+                }
+            )
+
+        max_title_score = max(candidate["title_score"] for candidate in candidates)
+        if patterns and max_title_score < 80:
+            relevant = sorted(
+                (c for c in candidates if c["directory_relevant"]),
+                key=lambda c: _as_int(c["row"].get("time_updated")) or 0,
+                reverse=True,
+            )[:15]
+            for candidate in relevant:
+                if self._opencode_mentions(str(candidate["row"]["id"]), patterns):
+                    candidate["score"] += 50
+
+        threshold = 50 if patterns else 25
+        qualified = [candidate for candidate in candidates if candidate["score"] >= threshold]
+        if not qualified:
+            return None
+        qualified.sort(
+            key=lambda c: (
+                c["title_score"] > 0,
+                c["is_live"],
+                c["score"],
+                _as_int(c["row"].get("time_updated")) or 0,
+            ),
+            reverse=True,
+        )
+        return qualified[0]
+
+    @staticmethod
+    def _opencode_model_display(raw: Any) -> str | None:
+        payload = _loads(raw, {})
+        if isinstance(payload, dict):
+            provider = payload.get("providerID") or payload.get("provider")
+            model = payload.get("id") or payload.get("modelID") or payload.get("name")
+            if provider and model:
+                return f"{provider}/{model}"
+            if model:
+                return str(model)
+            if provider:
+                return str(provider)
+        if isinstance(raw, str) and raw.strip() and not raw.strip().startswith("{"):
+            return raw.strip()
+        return None
+
+    @staticmethod
+    def _opencode_tool_event(row: sqlite3.Row, payload: dict[str, Any], timestamp: Any) -> dict:
+        state = payload.get("state") or {}
+        if not isinstance(state, dict):
+            state = {}
+        status = str(state.get("status") or "info")
+        if status not in {"running", "completed", "error"}:
+            status = "info"
+        tool_input = state.get("input") or {}
+        if not isinstance(tool_input, dict):
+            tool_input = {}
+        name = str(payload.get("name") or "tool")
+        content = state.get("content") or []
+        output_text = "\n".join(
+            str(part.get("text", ""))
+            for part in content
+            if isinstance(part, dict) and part.get("text")
+        )
+        output = _truncate(output_text, 600) or None
+
+        path_value = None
+        for key in ("path", "filePath", "filename", "file_path"):
+            if tool_input.get(key):
+                path_value = str(tool_input[key])
+                break
+        try:
+            basename = Path(path_value).name if path_value else None
+        except (OSError, ValueError):
+            basename = None
+
+        command = None
+        code_preview = None
+        if name in {"shell", "bash"}:
+            raw_command = str(tool_input.get("command") or tool_input.get("cmd") or "")
+            command = _truncate(raw_command, 400)
+            lowered = raw_command.lower()
+            if "stratminer mine" in lowered:
+                kind, title = "tool_mine", "stratminer mine"
+            elif "stratminer verify" in lowered:
+                kind, title = "tool_verify", "stratminer verify"
+            elif "stratminer inspect" in lowered or "stratminer history" in lowered:
+                kind, title = "tool_inspect", "stratminer inspect"
+            elif "stratminer feedback" in lowered:
+                kind, title = "tool_feedback", "stratminer feedback"
+            else:
+                kind, title = "tool_shell", "shell"
+            text = _truncate(raw_command, 400)
+        elif name in {"write", "create"}:
+            kind, title = "tool_code", (f"write · {basename}" if basename else "write")
+            body = tool_input.get("content") or tool_input.get("text") or ""
+            code_preview = _code_excerpt(body, 40, 1600)
+            text = title
+        elif name in {"edit", "patch", "replace"}:
+            kind, title = "tool_code", (f"edit · {basename}" if basename else "edit")
+            old_text = tool_input.get("oldString") or tool_input.get("old_string") or ""
+            new_text = tool_input.get("newString") or tool_input.get("new_string") or ""
+            code_preview = _unified_diff(
+                old_text, new_text, path=basename, max_lines=35, max_chars=1400
+            )
+            text = title
+        elif name in {"read", "glob", "grep", "list"}:
+            kind = "tool"
+            title = f"{name} · {basename}" if basename else name
+            text = title
+        else:
+            kind, title, text = "tool", name, name
+
+        return _stream_event(
+            event_id=f"oc:{row['message_id']}:{row['ordinal']}",
+            kind=kind,
+            title=title,
+            timestamp=timestamp,
+            status=status,
+            text=text,
+            command=command,
+            output=output,
+            file_path=basename,
+            code_preview=code_preview,
+        )
+
+    def _opencode_events(self, session_id: str, limit: int) -> list[dict[str, Any]]:
+        rows = self._opencode_query(
+            "SELECT p.message_id, p.ordinal, p.type, p.time_created, p.data "
+            "FROM session_part p JOIN session_message m ON m.id = p.message_id "
+            "WHERE p.session_id = ? AND m.type = 'assistant' "
+            "ORDER BY m.seq ASC, p.ordinal ASC",
+            (session_id,),
+        )
+        events: list[dict[str, Any]] = []
+        for row in rows:
+            payload = _loads(row["data"], {})
+            if not isinstance(payload, dict):
+                continue
+            part_type = row["type"] or payload.get("type")
+            created = _as_datetime(row["time_created"])
+            timestamp = created.isoformat() if created is not None else None
+            if part_type == "reasoning":
+                text = _truncate(payload.get("text"), 900)
+                if not text:
+                    continue
+                events.append(
+                    _stream_event(
+                        event_id=f"oc:{row['message_id']}:{row['ordinal']}",
+                        kind="reasoning",
+                        title="Thinking",
+                        timestamp=timestamp,
+                        status="info",
+                        text=text,
+                    )
+                )
+            elif part_type == "text":
+                text = _truncate(payload.get("text"), 1200)
+                if not text:
+                    continue
+                events.append(
+                    _stream_event(
+                        event_id=f"oc:{row['message_id']}:{row['ordinal']}",
+                        kind="assistant",
+                        title="Research Note",
+                        timestamp=timestamp,
+                        status="info",
+                        text=text,
+                    )
+                )
+            elif part_type == "tool":
+                events.append(self._opencode_tool_event(row, payload, timestamp))
+        selected = events[-limit:] if limit > 0 else []
+        return self._finalize_events(selected)
+
+    # -- per-agent stream files --------------------------------------------
+    def _stream_file_paths(self, island: str | None, agent: str | None) -> list[Path]:
+        directory = self.registry_dir / "islands"
+        paths: list[Path] = []
+        if island:
+            paths.append(directory / f"{_slug(island)}.stream.jsonl")
+        if agent:
+            paths.append(directory / f"{_slug(agent)}.stream.jsonl")
+        return paths
+
+    def _stream_file_events(self, path: Path, limit: int) -> list[dict[str, Any]]:
+        if not path.is_file():
+            return []
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        records: list[dict[str, Any]] = []
+        for line in lines[-(max(limit, 1) * 4) :]:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                payload = json.loads(stripped)
+            except ValueError:
+                continue
+            if isinstance(payload, dict):
+                records.append(payload)
+
+        events: list[dict[str, Any]] = []
+        for index, payload in enumerate(records[-limit:] if limit > 0 else [], start=1):
+            kind = str(payload.get("kind") or payload.get("event") or "event")
+            title = str(payload.get("title") or payload.get("message") or kind)
+            raw_timestamp = (
+                payload.get("timestamp") or payload.get("time") or payload.get("created_at")
+            )
+            parsed = _as_datetime(raw_timestamp)
+            timestamp = parsed.isoformat() if parsed is not None else (
+                str(raw_timestamp) if raw_timestamp else None
+            )
+            events.append(
+                _stream_event(
+                    event_id=str(payload.get("id") or f"stream:{path.name}:{index}"),
+                    kind=kind,
+                    title=title,
+                    timestamp=timestamp,
+                    status=str(payload.get("status") or "info"),
+                    text=_truncate(
+                        payload.get("text") or payload.get("message") or payload.get("detail"),
+                        1200,
+                    ),
+                    command=_truncate(payload.get("command"), 400),
+                    output=_truncate(payload.get("output") or payload.get("stdout"), 600),
+                    file_path=payload.get("file_path") or payload.get("path"),
+                    code_preview=_truncate(
+                        payload.get("code_preview") or payload.get("code"), 1600
+                    ),
+                    trial_id=payload.get("trial_id"),
+                    strategy_name=payload.get("strategy_name"),
+                    sharpe=_as_float(payload.get("sharpe")),
+                )
+            )
+        return self._finalize_events(events)
+
+    @staticmethod
+    def _finalize_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        finalized: list[dict[str, Any]] = []
+        for index, event in enumerate(events, start=1):
+            record = dict(event)
+            record["seq"] = index
+            for key in ("title", "text", "command", "output", "file_path", "code_preview"):
+                value = record.get(key)
+                if isinstance(value, str):
+                    record[key] = _redact_secrets(value)
+            finalized.append(record)
+        return finalized
+
+    # -- reconstructed agent timeline --------------------------------------
+    def _agent_trials(self, island: str | None, agent: str | None) -> list[dict[str, Any]]:
+        trials = self._build_trials()
+        selected = [
+            trial
+            for trial in trials
+            if (island is None or trial["island"] == island)
+            and (agent is None or trial["agent"] == agent)
+        ]
+        selected.sort(key=lambda item: (str(item.get("created_at") or ""), item["trial_id"]))
+        return selected
+
+    def _agent_timeline(
+        self,
+        agent_trials: list[dict[str, Any]],
+        island: str | None,
+        agent: str | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        raw_by_id = {str(trial.get("trial_id")): trial for trial in self._raw_trials()}
+        verifications = self._latest_verifications()
+        events: list[dict[str, Any]] = []
+        previous_source: dict[str, str] = {}
+
+        for trial in agent_trials:
+            trial_id = trial["trial_id"]
+            raw = raw_by_id.get(trial_id) or {}
+            metadata = raw.get("metadata") or {}
+            source = self._candidate_source(trial_id, metadata)
+            candidate = self._candidate_path(trial_id, metadata)
+            filename = candidate.name if candidate is not None else None
+
+            code_preview = None
+            prior = previous_source.get(trial["agent"])
+            if source:
+                if prior is not None and prior != source:
+                    code_preview = _unified_diff(
+                        prior, source, path=filename, max_lines=35, max_chars=1600
+                    ) or _code_excerpt(source, 28, 1200)
+                else:
+                    code_preview = _code_excerpt(source, 28, 1200)
+                previous_source[trial["agent"]] = source
+
+            hypothesis = trial.get("hypothesis") or (
+                f"Tier 1 Sharpe {_fmt_number(trial.get('tier1_sharpe'))}"
+            )
+            events.append(
+                _stream_event(
+                    event_id=f"trial:{trial_id}:mined",
+                    kind="trial_mined",
+                    title=str(trial.get("strategy_name") or trial_id),
+                    timestamp=trial.get("created_at"),
+                    status="info",
+                    text=_truncate(hypothesis, 1200),
+                    file_path=filename,
+                    code_preview=code_preview,
+                    trial_id=trial_id,
+                    strategy_name=trial.get("strategy_name"),
+                    sharpe=_as_float(trial.get("tier1_sharpe")),
+                )
+            )
+
+            verification = verifications.get(trial_id)
+            if verification is not None:
+                passed = bool(verification.get("overall_passed"))
+                failed = trial.get("failed_gates") or []
+                parts = [
+                    f"Base Sharpe {_fmt_number(trial.get('base_sharpe'))}",
+                    f"trimmed {_fmt_number(trial.get('trimmed_sharpe'))}",
+                    f"DSR {_fmt_number(trial.get('dsr'))}",
+                    f"PBO {_fmt_number(trial.get('pbo'))}",
+                ]
+                if failed:
+                    parts.append("failed gates: " + ", ".join(map(str, failed)))
+                events.append(
+                    _stream_event(
+                        event_id=f"trial:{trial_id}:verification",
+                        kind="verification",
+                        title=f"Tier 2 Verification · {'PASS' if passed else 'FAIL'}",
+                        timestamp=verification.get("created_at") or trial.get("created_at"),
+                        status="pass" if passed else "fail",
+                        text=" · ".join(parts),
+                        trial_id=trial_id,
+                        strategy_name=trial.get("strategy_name"),
+                        sharpe=_as_float(trial.get("base_sharpe")),
+                    )
+                )
+
+        for record in load_feedback(self.project_root, island=island, agent=agent, limit=200):
+            severity = str(record.get("severity") or "medium")
+            events.append(
+                _stream_event(
+                    event_id=f"feedback:{record.get('feedback_id')}",
+                    kind="feedback",
+                    title=str(record.get("title") or "Agent feedback"),
+                    timestamp=record.get("timestamp"),
+                    status="fail" if severity in {"high", "blocker"} else "warn",
+                    text=_truncate(record.get("detail") or "", 1200),
+                    trial_id=record.get("trial_id"),
+                )
+            )
+
+        heartbeat = self._find_heartbeat(island, agent, self._heartbeats())
+        if heartbeat is not None:
+            events.append(
+                _stream_event(
+                    event_id=f"heartbeat:{heartbeat.get('source')}:{heartbeat.get('updated_at')}",
+                    kind="heartbeat",
+                    title=str(heartbeat.get("status") or "heartbeat"),
+                    timestamp=heartbeat.get("updated_at"),
+                    status="live" if heartbeat.get("fresh") else "idle",
+                    text=_truncate(
+                        heartbeat.get("current_action")
+                        or heartbeat.get("step")
+                        or heartbeat.get("status")
+                        or "",
+                        600,
+                    ),
+                )
+            )
+
+        events.sort(key=lambda item: self._timestamp_sort_key(item.get("timestamp")))
+        bounded = events[-limit:] if limit > 0 else []
+        return self._finalize_events(bounded)
+
+    @staticmethod
+    def _find_heartbeat(
+        island: str | None, agent: str | None, heartbeats: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        island_level: dict[str, Any] | None = None
+        for heartbeat in heartbeats:
+            if island is not None and heartbeat["island"] != island:
+                continue
+            if agent is not None:
+                if heartbeat["agent"] == agent:
+                    return heartbeat
+                if island is not None and island_level is None:
+                    island_level = heartbeat
+            elif island is not None:
+                island_level = heartbeat
+            else:
+                return heartbeat
+        return island_level
+
+    # -- public: agent stream ---------------------------------------------
+    def get_agent_stream(
+        self,
+        island: str | None = None,
+        agent: str | None = None,
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        limit = max(1, min(int(limit), 200))
+        island = (island or "").strip() or None
+        agent = (agent or "").strip() or None
+
+        agent_trials = self._agent_trials(island, agent)
+        timeline = self._agent_timeline(agent_trials, island, agent, limit)
+
+        match = self._match_opencode_session(island, agent)
+        opencode_events: list[dict[str, Any]] = []
+        session_meta: dict[str, Any] | None = None
+        model_display: str | None = None
+        opencode_live = False
+        if match is not None:
+            row = match["row"]
+            opencode_live = bool(match["is_live"])
+            model_display = self._opencode_model_display(row.get("model"))
+            updated = _as_datetime(row.get("time_updated"))
+            session_meta = {
+                "id": row.get("id"),
+                "title": row.get("title"),
+                "updated_at": updated.isoformat() if updated is not None else None,
+                "is_live": opencode_live,
+                "outcome": row.get("idle_outcome"),
+            }
+            opencode_events = self._opencode_events(str(row.get("id")), limit)
+
+        stream_events: list[dict[str, Any]] = []
+        stream_found = False
+        for candidate_path in self._stream_file_paths(island, agent):
+            candidate_events = self._stream_file_events(candidate_path, limit)
+            if candidate_events:
+                stream_events = candidate_events
+                stream_found = True
+                break
+
+        sources_available: list[str] = []
+        if match is not None:
+            sources_available.append("opencode")
+        if stream_found:
+            sources_available.append("stream_file")
+        sources_available.append("reconstructed")
+
+        if opencode_events:
+            source, primary_events = "opencode", opencode_events
+        elif stream_events:
+            source, primary_events = "stream_file", stream_events
+        else:
+            source, primary_events = "reconstructed", timeline
+
+        heartbeat = self._find_heartbeat(island, agent, self._heartbeats())
+        heartbeat_meta = None
+        if heartbeat is not None:
+            heartbeat_meta = {
+                "status": heartbeat.get("status"),
+                "step": heartbeat.get("step"),
+                "max_steps": heartbeat.get("max_steps"),
+                "current_action": heartbeat.get("current_action"),
+                "updated_at": heartbeat.get("updated_at"),
+                "fresh": bool(heartbeat.get("fresh")),
+            }
+
+        heartbeat_live = bool(
+            heartbeat
+            and heartbeat.get("fresh")
+            and str(heartbeat.get("status") or "").lower() in _ACTIVE_HEARTBEAT_STATUSES
+        )
+        is_live = bool(opencode_live or heartbeat_live)
+
+        if heartbeat is not None and heartbeat.get("fresh"):
+            live_status = str(heartbeat.get("status") or "live")
+        elif opencode_live:
+            live_status = "live"
+        elif session_meta is not None and session_meta.get("outcome"):
+            live_status = str(session_meta["outcome"])
+        elif heartbeat is not None:
+            live_status = str(heartbeat.get("status") or "idle")
+        else:
+            live_status = "offline"
+
+        resolved_island = island or (
+            agent_trials[-1]["island"] if agent_trials else "default"
+        )
+        resolved_agent = agent or (agent_trials[-1]["agent"] if agent_trials else None)
+
+        summary = self._agent_summary(agent_trials, primary_events)
+
+        return _jsonable(
+            {
+                "experiment_id": self.experiment_id,
+                "island": resolved_island,
+                "agent": resolved_agent,
+                "source": source,
+                "sources_available": sources_available,
+                "is_live": is_live,
+                "live_status": live_status,
+                "model": model_display,
+                "session": session_meta,
+                "heartbeat": heartbeat_meta,
+                "summary": summary,
+                "events": primary_events,
+                "timeline": timeline,
+                "updated_at_utc": _utc_now(),
+            }
+        )
+
+    def _agent_summary(
+        self, agent_trials: list[dict[str, Any]], primary_events: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        sharpes = [
+            trial["tier1_sharpe"] for trial in agent_trials if trial["tier1_sharpe"] is not None
+        ]
+        base_sharpes = [
+            trial["base_sharpe"] for trial in agent_trials if trial["base_sharpe"] is not None
+        ]
+        latest = agent_trials[-1] if agent_trials else None
+
+        latest_code: str | None = None
+        latest_code_path: str | None = None
+        latest_created: datetime | None = None
+        if latest is not None:
+            raw = next(
+                (
+                    trial
+                    for trial in self._raw_trials()
+                    if str(trial.get("trial_id")) == latest["trial_id"]
+                ),
+                None,
+            )
+            metadata = (raw or {}).get("metadata") or {}
+            source = self._candidate_source(latest["trial_id"], metadata)
+            candidate = self._candidate_path(latest["trial_id"], metadata)
+            if source:
+                latest_code = _truncate(source, 8000)
+                latest_code_path = candidate.name if candidate is not None else None
+            latest_created = _as_datetime(latest.get("created_at"))
+
+        write_event = None
+        for event in primary_events:
+            if (
+                event.get("kind") == "tool_code"
+                and str(event.get("title") or "").startswith("write")
+                and event.get("code_preview")
+            ):
+                write_event = event
+        if write_event is not None:
+            write_time = _as_datetime(write_event.get("timestamp"))
+            if latest_code is None or (
+                write_time is not None
+                and (latest_created is None or write_time > latest_created)
+            ):
+                latest_code = write_event.get("code_preview")
+                latest_code_path = write_event.get("file_path")
+
+        return {
+            "n_trials": len(agent_trials),
+            "n_verified": sum(1 for trial in agent_trials if trial["verified"]),
+            "n_passed": sum(1 for trial in agent_trials if trial["overall_passed"] is True),
+            "best_sharpe": max(sharpes) if sharpes else None,
+            "best_base_sharpe": max(base_sharpes) if base_sharpes else None,
+            "latest_hypothesis": (latest or {}).get("hypothesis"),
+            "latest_strategy": (latest or {}).get("strategy_name"),
+            "latest_trial_id": (latest or {}).get("trial_id"),
+            "latest_code": latest_code,
+            "latest_code_path": latest_code_path,
+        }
+
     # -- public: curves ----------------------------------------------------
+    def _nifty50_benchmark_curve(
+        self, curves: list[dict[str, Any]], island: str | None
+    ) -> dict[str, Any] | None:
+        """Build a Nifty 50 total-return overlay aligned to the strategy window."""
+
+        dates: list[date] = []
+        for curve in curves:
+            for point in curve.get("points") or []:
+                try:
+                    dates.append(date.fromisoformat(str(point["date"])[:10]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        if not dates:
+            return None
+        start_date, end_date = min(dates), max(dates)
+
+        splits_dir = self.project_root / "data" / "splits"
+        path = splits_dir / "train_2020-01-01_2023-12-31" / "indices_daily.parquet"
+        if not path.is_file():
+            candidates = sorted(splits_dir.glob("train_*/indices_daily.parquet"))
+            path = candidates[0] if candidates else path
+        if not path.is_file():
+            return None
+
+        try:
+            frame = pl.read_parquet(path)
+        except Exception:  # missing/corrupt benchmark parquet is non-fatal
+            return None
+        if not {"trade_date", "index_name", "close"} <= set(frame.columns):
+            return None
+
+        try:
+            benchmark = (
+                frame.select(["trade_date", "index_name", "close"])
+                .with_columns(
+                    pl.col("trade_date").cast(pl.Date, strict=False),
+                    pl.col("index_name").cast(pl.Utf8, strict=False),
+                    pl.col("close").cast(pl.Float64, strict=False),
+                )
+                .filter(pl.col("index_name").str.to_lowercase() == "nifty 50")
+                .drop_nulls(["trade_date", "close"])
+                .filter(pl.col("close") > 0)
+                .filter(
+                    (pl.col("trade_date") >= start_date) & (pl.col("trade_date") <= end_date)
+                )
+                .sort("trade_date")
+            )
+        except Exception:  # pragma: no cover - defensive against odd parquet dtypes
+            return None
+        if benchmark.is_empty():
+            return None
+
+        closes = [float(value) for value in benchmark["close"].to_list()]
+        first_close = closes[0]
+        raw: list[dict[str, Any]] = []
+        for when, close in zip(
+            benchmark["trade_date"].to_list(), closes, strict=False
+        ):
+            raw.append({"date": _date_text(when), "equity": round(close / first_close, 6)})
+
+        sharpe: float | None = None
+        returns = [
+            closes[index] / closes[index - 1] - 1.0
+            for index in range(1, len(closes))
+            if closes[index - 1] > 0
+        ]
+        if len(returns) >= 2:
+            mean = sum(returns) / len(returns)
+            variance = sum((value - mean) ** 2 for value in returns) / (len(returns) - 1)
+            std = math.sqrt(variance)
+            if std > 0:
+                sharpe = mean / std * math.sqrt(252)
+
+        indices = _sample_indices(len(raw), _MAX_EQUITY_POINTS)
+        points = [raw[index] for index in indices]
+        if not points:
+            return None
+        return {
+            "trial_id": "__benchmark_nifty50__",
+            "strategy_name": "Nifty 50",
+            "island": island or "benchmark",
+            "agent": "benchmark",
+            "is_benchmark": True,
+            "sharpe": round(sharpe, 4) if sharpe is not None else None,
+            "base_sharpe": None,
+            "overall_passed": None,
+            "total_return": round(points[-1]["equity"] - 1.0, 6),
+            "points": points,
+        }
+
     def get_equity_curves(
         self,
         trial_ids: list[str] | None = None,
         island: str | None = None,
         limit: int = 8,
+        include_benchmark: bool = True,
     ) -> list[dict[str, Any]]:
         summaries = self._build_trials()
         by_id = {item["trial_id"]: item for item in summaries}
@@ -865,6 +1786,7 @@ class DashboardDataProvider:
                     "strategy_name": item["strategy_name"],
                     "island": item["island"],
                     "agent": item["agent"],
+                    "is_benchmark": False,
                     "sharpe": item["tier1_sharpe"],
                     "base_sharpe": item["base_sharpe"],
                     "overall_passed": item["overall_passed"],
@@ -872,6 +1794,11 @@ class DashboardDataProvider:
                     "points": points,
                 }
             )
+
+        if include_benchmark and curves:
+            benchmark = self._nifty50_benchmark_curve(curves, island)
+            if benchmark is not None:
+                curves.append(benchmark)
         return _jsonable(curves)
 
     # -- public: agent feedback ------------------------------------------

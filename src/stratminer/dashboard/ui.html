@@ -6,33 +6,35 @@
 <title>stratminer · research dashboard</title>
 <style>
   :root {
-    --bg: #080b10;
-    --bg-elev: #0d1219;
-    --panel: #11171f;
-    --panel-2: #141c26;
-    --line: #1e2833;
-    --line-soft: #18212b;
-    --text: #e7eef6;
-    --muted: #8b98a9;
-    --muted-2: #64748b;
+    --bg: #070a0f;
+    --bg-elev: #0e141d;
+    --panel: #121923;
+    --panel-2: #161f2b;
+    --line: #222f3f;
+    --line-soft: #1b2634;
+    --text: #eef3f9;
+    --muted: #99a9bd;
+    --muted-2: #6b7c93;
     --emerald: #34d399;
-    --emerald-dim: rgba(52, 211, 153, 0.13);
+    --emerald-dim: rgba(52, 211, 153, 0.12);
     --amber: #fbbf24;
-    --amber-dim: rgba(251, 191, 36, 0.13);
+    --amber-dim: rgba(251, 191, 36, 0.12);
     --rose: #fb7185;
-    --rose-dim: rgba(251, 113, 133, 0.13);
+    --rose-dim: rgba(251, 113, 133, 0.12);
     --blue: #60a5fa;
-    --blue-dim: rgba(96, 165, 250, 0.13);
+    --blue-dim: rgba(96, 165, 250, 0.12);
+    --slate: #94a3b8;
     --violet: #a78bfa;
     --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; padding: 0; }
   body {
     background:
-      radial-gradient(1200px 600px at 8% -10%, rgba(96, 165, 250, 0.08), transparent 60%),
-      radial-gradient(900px 500px at 100% 0%, rgba(167, 139, 250, 0.07), transparent 55%),
+      radial-gradient(1100px 560px at 6% -12%, rgba(96, 165, 250, 0.07), transparent 62%),
+      radial-gradient(900px 480px at 100% -4%, rgba(52, 211, 153, 0.04), transparent 58%),
       var(--bg);
     color: var(--text);
     font-family: var(--sans);
@@ -41,7 +43,7 @@
     min-height: 100vh;
     -webkit-font-smoothing: antialiased;
   }
-  ::selection { background: rgba(96, 165, 250, 0.3); }
+  ::selection { background: rgba(96, 165, 250, 0.28); }
   .mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
   button { font-family: inherit; color: inherit; }
   .app { max-width: 1680px; margin: 0 auto; padding: 0 22px 48px; }
@@ -51,7 +53,7 @@
     position: sticky; top: 0; z-index: 40;
     display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
     padding: 16px 0 14px; margin-bottom: 4px;
-    background: linear-gradient(180deg, rgba(8, 11, 16, 0.96) 65%, rgba(8, 11, 16, 0));
+    background: linear-gradient(180deg, rgba(7, 10, 15, 0.96) 65%, rgba(7, 10, 15, 0));
     backdrop-filter: blur(8px);
   }
   .brand { display: flex; align-items: center; gap: 11px; }
@@ -115,6 +117,8 @@
   }
   .btn:hover { border-color: #2f4053; background: #18212c; }
   .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: 0.4; cursor: default; }
+  .btn:disabled:hover { border-color: var(--line); background: var(--panel-2); }
   .btn.spinning svg { animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -152,6 +156,7 @@
   }
   .island-all:hover { border-color: #2b3b4e; }
   .island-all.active { border-color: rgba(96, 165, 250, 0.4); background: var(--blue-dim); color: #cfe3ff; }
+  .rail-note { font-size: 10.5px; color: var(--muted-2); padding: 0 2px 9px; line-height: 1.45; }
   .island { border: 1px solid var(--line-soft); border-radius: 11px; background: var(--bg-elev); margin-bottom: 9px; overflow: hidden; }
   .island.active { border-color: rgba(96, 165, 250, 0.38); box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.06); }
   .island-head { width: 100%; background: none; border: 0; padding: 10px 11px; cursor: pointer; text-align: left; display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: center; }
@@ -159,18 +164,23 @@
   .island-name { font-size: 12.5px; font-weight: 650; letter-spacing: -0.005em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chev { color: var(--muted-2); font-size: 10px; transition: transform 0.15s; }
   .island.open .chev { transform: rotate(90deg); }
-  .island-meta { padding: 0 11px 9px; margin-top: -3px; font-size: 10.5px; color: var(--muted-2); display: flex; gap: 7px; flex-wrap: wrap; font-family: var(--mono); }
+  .island-meta { padding: 0 11px 9px; margin-top: -3px; font-size: 10.5px; color: var(--muted-2); display: flex; gap: 7px; flex-wrap: wrap; font-family: var(--mono); align-items: center; }
+  .trace-btn { margin-left: auto; border: 0; background: transparent; color: var(--blue); font-size: 9.5px; cursor: pointer; font-family: var(--mono); padding: 0 0 0 6px; opacity: 0.72; white-space: nowrap; }
+  .trace-btn:hover { opacity: 1; text-decoration: underline; }
   .agents { border-top: 1px solid var(--line-soft); padding: 6px; display: flex; flex-direction: column; gap: 4px; }
   .agent {
+    position: relative;
     border: 1px solid transparent; background: transparent; text-align: left; cursor: pointer;
-    border-radius: 8px; padding: 7px 8px; display: flex; flex-direction: column; gap: 3px;
+    border-radius: 8px; padding: 7px 8px 7px; display: flex; flex-direction: column; gap: 3px;
   }
   .agent:hover { background: rgba(148, 163, 184, 0.05); border-color: var(--line-soft); }
   .agent.active { background: var(--blue-dim); border-color: rgba(96, 165, 250, 0.3); }
   .agent-top { display: flex; align-items: center; gap: 7px; }
   .agent-name { font-size: 12px; font-weight: 600; color: #c9d6e5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   .agent-stats { font-family: var(--mono); font-size: 10.5px; color: var(--muted-2); }
-  .agent-hyp { font-size: 10.5px; color: var(--muted); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .agent-hyp { font-size: 10.5px; color: var(--muted); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding-right: 44px; }
+  .inspect-hint { position: absolute; right: 8px; bottom: 6px; font-size: 9.5px; font-family: var(--mono); color: var(--blue); opacity: 0; transition: opacity 0.15s; pointer-events: none; }
+  .agent:hover .inspect-hint { opacity: 1; }
   .empty { color: var(--muted-2); font-size: 12px; padding: 16px 8px; text-align: center; line-height: 1.55; }
 
   /* ---------- feed ---------- */
@@ -214,12 +224,182 @@
   .fb-pill.sev-blocker { color: #fff1f4; border-color: rgba(251, 113, 133, 0.7); background: rgba(190, 18, 60, 0.34); }
   .fb-pill.cat { color: #9ec0e8; border-color: #2a3d54; background: rgba(96, 165, 250, 0.07); }
 
+  /* ---------- live agent console ---------- */
+  .console {
+    border: 1px solid var(--line); border-radius: 16px;
+    background: linear-gradient(180deg, #0f1621, #0b1118);
+    box-shadow: 0 12px 42px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+    overflow: hidden;
+  }
+  .console[hidden] { display: none; }
+  .console-head {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 15px 18px 13px; border-bottom: 1px solid var(--line);
+    background: radial-gradient(720px 200px at 0% 0%, rgba(96, 165, 250, 0.07), transparent 70%);
+  }
+  .console-ident { min-width: 235px; }
+  .console-kicker { display: flex; align-items: center; gap: 10px; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted-2); font-weight: 700; }
+  .live-status {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line);
+    font-size: 9.5px; letter-spacing: 0.08em; color: var(--muted); background: rgba(148, 163, 184, 0.05);
+    white-space: nowrap;
+  }
+  .live-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.85; }
+  .live-status.live { color: var(--emerald); border-color: rgba(52, 211, 153, 0.32); background: rgba(52, 211, 153, 0.08); }
+  .live-status.live::before { animation: pulse 1.8s infinite; box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.12); }
+  .live-status.session { color: #9db4cc; border-color: #2a3a4d; background: rgba(148, 163, 184, 0.06); }
+  .live-status.trace { color: var(--amber); border-color: rgba(251, 191, 36, 0.28); background: rgba(251, 191, 36, 0.06); }
+  .live-status.replay { color: var(--amber); border-color: rgba(251, 191, 36, 0.42); background: rgba(251, 191, 36, 0.1); }
+  .live-status.replay::before { animation: pulse 1.2s infinite; }
+  .console-title { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+  .console-title strong { font-size: 16px; letter-spacing: -0.01em; font-weight: 650; }
+  .model-pill { font-family: var(--mono); font-size: 9.5px; color: #a8c4e6; border: 1px solid #263b52; background: rgba(96, 165, 250, 0.07); padding: 2px 7px; border-radius: 5px; }
+  .console-metrics { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+  .cchip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 7px;
+    border: 1px solid var(--line); background: rgba(148, 163, 184, 0.04);
+    font-size: 10.5px; color: var(--muted); font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .cchip b { color: var(--text); font-weight: 600; }
+  .cchip b.pos { color: var(--emerald); }
+  .cchip b.warn { color: var(--amber); }
+  .cchip .mini-progress { width: 34px; height: 3px; border-radius: 999px; background: #1b2734; overflow: hidden; }
+  .cchip .mini-progress span { display: block; height: 100%; border-radius: 999px; background: #60a5fa; }
+  .console-controls { display: flex; align-items: center; gap: 7px; }
+  .console-controls .btn { padding: 5px 10px; font-size: 11px; }
+  #replay-btn.playing { border-color: rgba(251, 191, 36, 0.45); color: var(--amber); background: rgba(251, 191, 36, 0.08); }
+  .replay-counter { font-family: var(--mono); font-size: 10.5px; color: var(--muted-2); min-width: 46px; text-align: right; }
+  .icon-btn {
+    width: 28px; height: 28px; display: grid; place-items: center;
+    border-radius: 8px; border: 1px solid var(--line); background: transparent;
+    color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer;
+  }
+  .icon-btn:hover { color: var(--text); border-color: #2f4053; background: rgba(148, 163, 184, 0.06); }
+  .console-tabs { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px; border-bottom: 1px solid var(--line-soft); flex-wrap: wrap; }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: rgba(7, 10, 15, 0.5); }
+  .seg-btn {
+    border: 0; background: transparent; color: var(--muted); font-size: 11px; font-weight: 600;
+    padding: 5px 11px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+  }
+  .seg-btn:hover { color: #cfdbea; }
+  .seg-btn.active { background: #1a2532; color: var(--text); box-shadow: inset 0 0 0 1px #2a3b4e; }
+  .console-tab-right { display: flex; align-items: center; gap: 8px; }
+  .console-tab-right .seg-btn { font-size: 10px; padding: 4px 9px; }
+  .console-body { min-height: 120px; }
+  .stream-topline {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 16px 0; font-size: 9.5px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--muted-2); font-family: var(--mono);
+  }
+  .stream-topline .live-note { color: var(--emerald); }
+  .stream-feed {
+    max-height: 400px; overflow-y: auto; padding: 10px 12px 14px;
+    display: flex; flex-direction: column; gap: 7px; scrollbar-width: thin;
+  }
+  .ev {
+    border-left: 2px solid transparent; padding: 7px 10px 8px 12px;
+    border-radius: 0 8px 8px 0; background: rgba(148, 163, 184, 0.025);
+    animation: reveal 0.32s ease;
+  }
+  @keyframes reveal { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .ev:hover { background: rgba(148, 163, 184, 0.05); }
+  .ev-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+  .ev-time { font-family: var(--mono); font-size: 9.5px; color: var(--muted-2); }
+  .ev-kind { font-size: 9px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+  .ev-status { font-size: 8.5px; font-weight: 750; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-2); }
+  .ev-status.pass, .ev-status.completed { color: var(--emerald); }
+  .ev-status.fail, .ev-status.error { color: var(--rose); }
+  .ev-status.running { color: var(--amber); }
+  .ev-think { border-left-color: #5a7ba1; }
+  .ev-think .ev-kind { color: #8fa9c4; }
+  .think-text { margin: 0; font-size: 12px; line-height: 1.6; color: #a8b7c8; font-style: italic; white-space: pre-wrap; }
+  .ev-details { margin-top: 3px; }
+  .ev-details summary { cursor: pointer; font-size: 10px; color: var(--blue); list-style: none; }
+  .ev-details summary::-webkit-details-marker { display: none; }
+  .ev-details p { margin: 6px 0 0; font-size: 12px; line-height: 1.6; color: #b6c5d6; font-style: italic; white-space: pre-wrap; }
+  .ev-note { border-left-color: var(--blue); background: rgba(96, 165, 250, 0.05); }
+  .ev-note .ev-kind { color: var(--blue); }
+  .ev-note-text { font-size: 12.5px; line-height: 1.6; color: #e3ecf6; white-space: pre-wrap; }
+  .ev-note-text strong { color: #ffffff; font-weight: 650; }
+  .ev-note-text code { font-family: var(--mono); font-size: 11px; background: rgba(96, 165, 250, 0.1); border: 1px solid rgba(96, 165, 250, 0.2); border-radius: 4px; padding: 0 4px; color: #bcd6f6; }
+  .ev-code { border-left-color: var(--emerald); }
+  .ev-code .ev-kind { color: var(--emerald); }
+  .file-badge { font-family: var(--mono); font-size: 9.5px; color: #9ed9c2; background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.24); padding: 1px 6px; border-radius: 4px; }
+  .code-diff { margin-top: 2px; background: #080d13; border: 1px solid var(--line-soft); border-radius: 7px; max-height: 220px; overflow: auto; }
+  .code-line { display: block; font-family: var(--mono); font-size: 10.5px; line-height: 1.5; white-space: pre; padding: 0 9px; color: #a9b8c9; }
+  .code-line.plus { color: #8ce6bf; background: rgba(52, 211, 153, 0.08); }
+  .code-line.minus { color: #ffb3bf; background: rgba(251, 113, 133, 0.08); }
+  .ev-tool { border-left-color: #33465c; }
+  .ev-tool .ev-kind { color: #8ea8c3; }
+  .cmd {
+    font-family: var(--mono); font-size: 10.5px; color: #cfdcec;
+    background: rgba(7, 11, 16, 0.65); border: 1px solid var(--line-soft); border-radius: 6px;
+    padding: 5px 9px; overflow-x: auto; white-space: pre;
+  }
+  .cmd .prompt { color: var(--emerald); }
+  .ev-tool-details { margin-top: 5px; }
+  .ev-tool-details summary { cursor: pointer; font-size: 10px; color: var(--muted); list-style: none; }
+  .ev-tool-details summary::-webkit-details-marker { display: none; }
+  .ev-tool-details summary:hover { color: var(--text); }
+  .ev-output {
+    margin: 5px 0 0; padding: 8px 10px; background: #080d13; border: 1px solid var(--line-soft);
+    border-radius: 6px; font-family: var(--mono); font-size: 10.5px; line-height: 1.5;
+    color: #9fb0c4; max-height: 160px; overflow: auto; white-space: pre-wrap;
+  }
+  .verdict {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    border: 1px solid var(--line); border-left-width: 3px; border-radius: 9px;
+    background: #0d141d; padding: 8px 11px;
+  }
+  .verdict.pass { border-left-color: var(--emerald); }
+  .verdict.fail { border-left-color: var(--rose); }
+  .verdict.info { border-left-color: var(--blue); }
+  .verdict-main { min-width: 140px; flex: 1; }
+  .verdict-title { font-size: 12px; font-weight: 600; color: #e2ebf5; }
+  .verdict-sub { font-family: var(--mono); font-size: 9.5px; color: var(--muted-2); }
+  .verdict-sharpe { font-family: var(--mono); font-size: 11px; color: #cfdbea; }
+  .verdict-link { border: 0; background: transparent; color: var(--blue); font-size: 10.5px; cursor: pointer; padding: 2px 4px; white-space: nowrap; }
+  .verdict-link:hover { text-decoration: underline; }
+  .ev-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-left: 0; border-top: 1px solid var(--line-soft); border-radius: 0; background: transparent; padding: 5px 10px; }
+  .ev-strip .ev-kind { color: var(--muted-2); }
+  .strip-text { font-size: 10.5px; color: var(--muted); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stream-empty { padding: 34px 20px; text-align: center; color: var(--muted-2); font-size: 12px; line-height: 1.6; }
+  .console-error {
+    margin: 14px; padding: 12px 14px; border: 1px solid rgba(251, 113, 133, 0.3);
+    background: rgba(251, 113, 133, 0.08); border-radius: 9px; color: #ffc4cd; font-size: 12px;
+    display: flex; align-items: center; gap: 12px; justify-content: space-between; flex-wrap: wrap;
+  }
+  .console-error .mono { color: #ffd7dd; }
+  .hyp-wrap { padding: 18px 20px 22px; }
+  .hyp-kicker { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted-2); font-weight: 700; margin-bottom: 8px; }
+  .hyp-quote {
+    margin: 0 0 16px; padding: 12px 18px; border-left: 2px solid rgba(96, 165, 250, 0.55);
+    background: linear-gradient(90deg, rgba(96, 165, 250, 0.07), transparent 75%);
+    color: #d7e3f0; font-size: 14px; line-height: 1.65; font-style: italic; border-radius: 0 8px 8px 0;
+  }
+  .hyp-quote.muted { font-style: normal; color: var(--muted-2); font-size: 12.5px; }
+  .hb-box { border: 1px solid var(--line-soft); border-radius: 10px; background: #0d141d; padding: 12px 14px; margin-bottom: 14px; }
+  .hb-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .hb-label { font-size: 9.5px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted-2); font-weight: 700; }
+  .hb-action { font-size: 12px; color: #cfdbea; flex: 1; min-width: 160px; }
+  .progress { height: 5px; border-radius: 999px; background: #1b2734; overflow: hidden; margin: 8px 0 6px; }
+  .progress span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #60a5fa, #34d399); transition: width 0.4s; }
+  .hb-meta { font-family: var(--mono); font-size: 10px; color: var(--muted-2); }
+  .hyp-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 14px 0 16px; }
+  .hstat { border: 1px solid var(--line-soft); border-radius: 9px; background: #0d141d; padding: 9px 11px; }
+  .hstat .k { font-size: 9px; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted-2); font-weight: 650; }
+  .hstat .v { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 16px; color: #e4edf7; margin-top: 2px; letter-spacing: -0.01em; }
+  .console-code-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line-soft); }
+  .console-code-head .spacer { flex: 1; }
+  .console-code { margin: 0; padding: 14px 16px 18px; font-family: var(--mono); font-size: 11px; line-height: 1.55; color: #b9c8da; background: #080d13; max-height: 380px; overflow: auto; }
+
   /* ---------- workspace ---------- */
   .workspace { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .chart-wrap { position: relative; padding: 6px 6px 2px; }
   svg.chart { width: 100%; height: auto; display: block; overflow: visible; }
   .chart .grid-line { stroke: #1b2531; stroke-width: 1; }
-  .chart .axis-text { fill: #64748b; font-family: var(--mono); font-size: 10px; }
+  .chart .axis-text { fill: #6b7c93; font-family: var(--mono); font-size: 10px; }
   .chart .series-line { fill: none; stroke-linecap: round; stroke-linejoin: round; transition: opacity 0.15s; }
   .chart .series-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
   .chart .crosshair { stroke: #3b4c60; stroke-width: 1; stroke-dasharray: 3 3; opacity: 0; }
@@ -227,15 +407,17 @@
   .chart-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted-2); font-size: 12.5px; text-align: center; padding: 30px; }
   .tooltip {
     position: absolute; pointer-events: none; opacity: 0; z-index: 10;
-    background: rgba(10, 15, 22, 0.96); border: 1px solid #2a3a4d; border-radius: 10px;
-    padding: 9px 11px; min-width: 190px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+    background: rgba(9, 14, 21, 0.97); border: 1px solid #2a3a4d; border-radius: 10px;
+    padding: 9px 11px; min-width: 200px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
     transition: opacity 0.1s; font-size: 11.5px;
   }
   .tooltip .tt-date { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-bottom: 6px; letter-spacing: 0.02em; }
   .tt-row { display: flex; align-items: center; gap: 7px; padding: 1.5px 0; }
   .tt-swatch { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+  .tt-swatch.dashed { background: none !important; height: 0; border-top: 2px dashed var(--slate); border-radius: 0; }
   .tt-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; color: #c9d5e4; }
   .tt-val { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .tt-sharpe { font-family: var(--mono); font-size: 9.5px; color: var(--muted-2); }
   .legend { display: flex; flex-wrap: wrap; gap: 5px 8px; padding: 8px 12px 13px; }
   .legend-item {
     display: inline-flex; align-items: center; gap: 7px; cursor: pointer; border: 1px solid transparent;
@@ -243,16 +425,28 @@
   }
   .legend-item:hover { border-color: var(--line); color: var(--text); }
   .legend-item.active { border-color: #2b3d52; background: rgba(96, 165, 250, 0.07); color: var(--text); }
-  .legend-swatch { width: 9px; height: 9px; border-radius: 2px; }
+  .legend-item.bench { cursor: default; color: #c3cfdd; }
+  .legend-item.bench:hover { border-color: transparent; }
+  .legend-swatch { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+  .legend-swatch.dashed { background: none; height: 0; border-top: 2px dashed var(--slate); border-radius: 0; width: 14px; }
   .legend-sharpe { font-family: var(--mono); color: var(--muted-2); font-size: 10px; }
+  .head-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .bench-toggle {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+    border: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 10.5px; cursor: pointer;
+  }
+  .bench-toggle svg { display: block; }
+  .bench-toggle:hover { border-color: #3a4a5e; color: var(--text); }
+  .bench-toggle.on { color: #cbd6e2; border-color: #3a4a5e; background: rgba(148, 163, 184, 0.08); }
+  .bench-toggle[hidden] { display: none; }
 
   /* ---------- table ---------- */
-  .table-wrap { overflow-x: auto; }
+  .table-wrap { max-height: 340px; overflow: auto; scrollbar-width: thin; }
   table.trials { width: 100%; border-collapse: collapse; font-size: 12px; }
   table.trials th {
     text-align: left; padding: 9px 12px; font-size: 10.5px; letter-spacing: 0.06em;
     text-transform: uppercase; color: var(--muted-2); font-weight: 650; white-space: nowrap;
-    border-bottom: 1px solid var(--line); background: rgba(10, 15, 22, 0.45); position: sticky; top: 0;
+    border-bottom: 1px solid var(--line); background: #0e141d; position: sticky; top: 0; z-index: 2;
   }
   table.trials th.sortable { cursor: pointer; user-select: none; }
   table.trials th.sortable:hover { color: #c4d1e1; }
@@ -269,12 +463,24 @@
   .tag + .tag { margin-left: 4px; }
   .tag.island { border-color: #2a3d54; color: #9ec0e8; background: rgba(96, 165, 250, 0.06); }
   .tag.agent { border-color: #3a2f4e; color: #c3b1ec; background: rgba(167, 139, 250, 0.06); }
+  .tag.exp { border-color: #2a3a4d; color: #b9c8d9; background: rgba(148, 163, 184, 0.05); }
   .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .pos { color: var(--emerald); }
   .neg { color: var(--rose); }
   .muted { color: var(--muted-2); }
   .clone { margin-left: 5px; color: var(--amber); font-size: 9.5px; font-weight: 700; letter-spacing: 0.03em; }
   .empty-row td { text-align: center; color: var(--muted-2); padding: 28px 10px !important; cursor: default; }
+  .trials-head { align-items: center; }
+  .head-title { display: flex; align-items: baseline; gap: 12px; }
+  .filter-pills { display: inline-flex; gap: 3px; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: rgba(7, 10, 15, 0.45); }
+  .filter-pill {
+    border: 0; background: transparent; color: var(--muted); font-size: 10.5px; font-weight: 600;
+    padding: 4px 9px; border-radius: 7px; cursor: pointer; display: inline-flex; gap: 5px; align-items: center; white-space: nowrap;
+  }
+  .filter-pill:hover { color: #cfdbea; }
+  .filter-pill .n { font-family: var(--mono); font-size: 9.5px; color: var(--muted-2); }
+  .filter-pill.active { background: #1a2532; color: var(--text); box-shadow: inset 0 0 0 1px #2a3b4e; }
+  .filter-pill.active .n { color: var(--blue); }
 
   /* ---------- detail ---------- */
   .detail-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 14px; }
@@ -349,12 +555,19 @@
     .rail { position: static; max-height: none; }
     .detail-grid { grid-template-columns: 1fr; }
   }
+  @media (max-width: 860px) {
+    .console-metrics { margin-left: 0; }
+    .hyp-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .trials-head { align-items: flex-start; flex-direction: column; }
+  }
   @media (max-width: 720px) {
     .app { padding: 0 12px 36px; }
     .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .split, .regimes { grid-template-columns: 1fr; }
     .topbar { gap: 10px; }
+    .hyp-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .console-head { gap: 10px; }
   }
 </style>
 </head>
@@ -410,6 +623,7 @@
             <button class="island-all" id="all-islands" type="button">
               <span aria-hidden="true">◈</span> All Islands
             </button>
+            <div class="rail-note">Click any agent to open its live generation trace.</div>
             <div class="rail-scroll" id="islands">
               <div class="empty">Loading islands…</div>
             </div>
@@ -428,10 +642,48 @@
       </aside>
 
       <section class="workspace">
+        <section class="console" id="console" hidden aria-label="Live agent console">
+          <div class="console-head">
+            <div class="console-ident">
+              <div class="console-kicker">
+                <span>Agent console</span>
+                <span class="live-status idle" id="console-status">WAITING</span>
+              </div>
+              <div class="console-title">
+                <strong id="console-agent">—</strong>
+                <span class="tag island" id="console-island" hidden></span>
+                <span class="model-pill" id="console-model" hidden></span>
+              </div>
+            </div>
+            <div class="console-metrics" id="console-metrics"></div>
+            <div class="console-controls">
+              <button type="button" class="btn" id="replay-btn" title="Replay recorded agent events">▶ Replay</button>
+              <button type="button" class="btn" id="speed-btn" hidden title="Replay speed">1×</button>
+              <span class="replay-counter" id="replay-counter"></span>
+              <button type="button" class="icon-btn" id="console-close" title="Close console" aria-label="Close console">×</button>
+            </div>
+          </div>
+          <div class="console-tabs">
+            <div class="seg" id="console-tabbar">
+              <button type="button" class="seg-btn active" data-ctab="stream">Live Stream</button>
+              <button type="button" class="seg-btn" data-ctab="hypothesis">Current Hypothesis</button>
+              <button type="button" class="seg-btn" data-ctab="code">Latest Code</button>
+            </div>
+            <div class="console-tab-right" id="console-tab-right"></div>
+          </div>
+          <div class="console-body" id="console-body"></div>
+        </section>
+
         <section class="panel">
           <div class="panel-head">
             <h2>Equity curves</h2>
-            <span class="hint" id="chart-sub">—</span>
+            <div class="head-tools">
+              <button type="button" class="bench-toggle" id="benchmark-toggle" hidden title="Toggle Nifty 50 benchmark">
+                <svg width="18" height="8" viewBox="0 0 18 8" fill="none" aria-hidden="true"><line x1="1" y1="4" x2="17" y2="4" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="4 3"/></svg>
+                Nifty 50
+              </button>
+              <span class="hint" id="chart-sub">—</span>
+            </div>
           </div>
           <div class="chart-wrap" id="chart-wrap">
             <svg class="chart" id="chart" viewBox="0 0 960 360" role="img" aria-label="Equity curves"></svg>
@@ -442,9 +694,16 @@
         </section>
 
         <section class="panel">
-          <div class="panel-head">
-            <h2>Trials</h2>
-            <span class="hint" id="trial-count">—</span>
+          <div class="panel-head trials-head">
+            <div class="head-title">
+              <h2>Trials</h2>
+              <span class="hint" id="trial-count">—</span>
+            </div>
+            <div class="filter-pills" id="trial-filters">
+              <button type="button" class="filter-pill active" data-filter="all">All <span class="n" id="filter-count-all">0</span></button>
+              <button type="button" class="filter-pill" data-filter="passed">Passed <span class="n" id="filter-count-passed">0</span></button>
+              <button type="button" class="filter-pill" data-filter="verified">Verified <span class="n" id="filter-count-verified">0</span></button>
+            </div>
           </div>
           <div class="table-wrap">
             <table class="trials">
@@ -453,6 +712,8 @@
             </table>
           </div>
         </section>
+
+        <div id="detail"></div>
 
         <section class="panel">
           <div class="panel-head">
@@ -463,8 +724,6 @@
             <div class="empty">No feedback yet.<br>Agents log diagnoses via <span class="mono">stratminer feedback</span>.</div>
           </div>
         </section>
-
-        <div id="detail"></div>
       </section>
     </div>
   </main>
@@ -475,7 +734,9 @@
   "use strict";
 
   const PALETTE = ["#60a5fa", "#34d399", "#fbbf24", "#a78bfa", "#fb7185", "#22d3ee", "#f472b6", "#a3e635", "#fb923c", "#38bdf8"];
+  const BENCHMARK_COLOR = "#94a3b8";
   const REFRESH_MS = 30000;
+  const STREAM_REFRESH_MS = 3000;
   const CLONE_THRESHOLD = 0.85;
 
   const state = {
@@ -498,6 +759,18 @@
     lastUpdated: null,
     error: null,
     codeOpen: false,
+    consoleOpen: false,
+    consoleAgent: null,
+    consoleIsland: null,
+    consoleTab: "stream",
+    consoleSource: "opencode",
+    stream: null,
+    streamLoading: false,
+    streamError: null,
+    streamSignature: null,
+    replay: { active: false, index: 0, total: 0, speed: 1, timer: null, events: [] },
+    showBenchmark: true,
+    trialFilter: "all",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -541,12 +814,10 @@
       ? '<span class="pill bad">FAIL</span>'
       : '<span class="pill neutral">UNVERIFIED</span>';
 
-  function livePill(status) {
-    const s = String(status || "offline").toLowerCase();
-    if (s === "live" || s === "mining" || s === "verifying" || s === "running" || s === "active") {
-      return '<span class="pill live"><span class="dot live"></span>' + esc(s) + "</span>";
-    }
-    return '<span class="pill idle"><span class="dot"></span>' + esc(s) + "</span>";
+  function inlineMarkup(text) {
+    return esc(text)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
   }
 
   // ---------- network ----------
@@ -572,11 +843,19 @@
   }
 
   // ---------- filtering ----------
-  function filteredTrials() {
+  function scopedTrials() {
     return state.trials.filter((t) =>
       (!state.island || t.island === state.island) &&
       (!state.agent || t.agent === state.agent)
     );
+  }
+
+  function filteredTrials() {
+    return scopedTrials().filter((t) => {
+      if (state.trialFilter === "passed") return t.overall_passed === true;
+      if (state.trialFilter === "verified") return t.verified === true;
+      return true;
+    });
   }
 
   function sortedTrials() {
@@ -788,6 +1067,7 @@
             '<span class="dot ' + (["live", "mining", "verifying", "running", "active"].includes(String(agent.live_status || "").toLowerCase()) ? "live" : "") + '"></span>' +
           "</span>" +
           (subText ? '<span class="agent-hyp">' + esc(trim(subText, 110)) + "</span>" : "") +
+          '<span class="inspect-hint">Inspect ↗</span>' +
         "</button>";
       }).join("");
       return '<div class="island' + (isActive ? " active" : "") + (isOpen ? " open" : "") + '" data-island="' + esc(island.island) + '">' +
@@ -801,6 +1081,7 @@
           "<span>" + island.n_trials + (island.n_trials === 1 ? " trial" : " trials") + "</span>" +
           "<span>" + island.n_verified + " verified</span>" +
           "<span>best " + num(island.best_sharpe, 2) + "</span>" +
+          '<button type="button" class="trace-btn" data-island-trace="' + esc(island.island) + '" title="Open live agent console">Trace ↗</button>' +
         "</div>" +
         (isOpen ? '<div class="agents">' + (agentHTML || '<div class="empty">No agents yet.</div>') + "</div>" : "") +
       "</div>";
@@ -872,18 +1153,522 @@
     }).join("");
   }
 
+  // ---------- live agent console ----------
+  function findOverviewAgent(island, agent) {
+    const islands = (state.overview && state.overview.islands) || [];
+    const match = islands.find((item) => item.island === island);
+    if (!match) return null;
+    if (!agent) return (match.agents || [])[0] || null;
+    return (match.agents || []).find((item) => item.agent === agent) || null;
+  }
+
+  function modelLabel(model) {
+    const raw = String(model || "");
+    if (!raw) return "";
+    const parts = raw.split("/");
+    return parts[parts.length - 1] || raw;
+  }
+
+  function sortedEvents(events) {
+    return (Array.isArray(events) ? events : []).slice().sort((a, b) => {
+      const as = Number(a && a.seq);
+      const bs = Number(b && b.seq);
+      if (isFinite(as) && isFinite(bs) && as !== bs) return as - bs;
+      return String((a && a.timestamp) || "").localeCompare(String((b && b.timestamp) || ""));
+    });
+  }
+
+  function activeStreamEvents() {
+    const data = state.stream;
+    if (!data) return [];
+    if (state.consoleSource === "timeline") {
+      const timeline = sortedEvents(data.timeline);
+      if (timeline.length) return timeline;
+    }
+    return sortedEvents(data.events);
+  }
+
+  function replayDelay() {
+    return state.replay.speed === 2 ? 550 : 1100;
+  }
+
+  function resetReplay() {
+    if (state.replay.timer) clearInterval(state.replay.timer);
+    const speed = state.replay.speed || 1;
+    state.replay = { active: false, index: 0, total: 0, speed, timer: null, events: [] };
+  }
+
+  function endReplay() {
+    if (state.replay.timer) clearInterval(state.replay.timer);
+    const speed = state.replay.speed || 1;
+    state.replay = { active: false, index: 0, total: 0, speed, timer: null, events: [] };
+    renderConsole();
+  }
+
+  function scheduleReplayTick() {
+    if (state.replay.timer) clearInterval(state.replay.timer);
+    state.replay.timer = setInterval(() => {
+      if (!state.replay.active) return;
+      state.replay.index = Math.min(state.replay.index + 1, state.replay.total);
+      renderConsole();
+      if (state.replay.index >= state.replay.total) endReplay();
+    }, replayDelay());
+  }
+
+  function startReplay() {
+    const events = activeStreamEvents();
+    if (!events.length) return;
+    const speed = state.replay.speed || 1;
+    resetReplay();
+    state.replay = { active: true, index: 1, total: events.length, speed, timer: null, events };
+    renderConsole();
+    if (events.length > 1) scheduleReplayTick();
+    else endReplay();
+  }
+
+  function stopReplay() {
+    resetReplay();
+    renderConsole();
+  }
+
+  function streamSignature(data) {
+    if (!data) return "";
+    const events = Array.isArray(data.events) ? data.events : [];
+    const timeline = Array.isArray(data.timeline) ? data.timeline : [];
+    const last = events[events.length - 1] || {};
+    const lastTimeline = timeline[timeline.length - 1] || {};
+    const hb = data.heartbeat || {};
+    const summary = data.summary || {};
+    return [
+      events.length,
+      last.id || "",
+      String(last.text || "").length,
+      String(last.output || "").length,
+      data.is_live ? 1 : 0,
+      data.source || "",
+      timeline.length,
+      lastTimeline.id || "",
+      String(lastTimeline.text || "").length,
+      lastTimeline.trial_id || "",
+      hb.step == null ? "" : hb.step,
+      hb.status || "",
+      summary.n_trials == null ? "" : summary.n_trials,
+      summary.n_passed == null ? "" : summary.n_passed,
+      summary.best_sharpe == null ? "" : summary.best_sharpe,
+      String(summary.latest_hypothesis || "").length,
+      String(summary.latest_code || "").length,
+    ].join("|");
+  }
+
+  async function loadStream() {
+    if (!state.consoleOpen || !state.consoleAgent || state.streamLoading) return;
+    const agent = state.consoleAgent;
+    const island = state.consoleIsland;
+    state.streamLoading = true;
+    try {
+      const params = new URLSearchParams({ agent, limit: "60" });
+      if (island) params.set("island", island);
+      if (state.experiment) params.set("experiment", state.experiment);
+      const data = await getJSON("/api/agent-stream?" + params.toString());
+      if (state.consoleAgent !== agent) return;
+      state.streamLoading = false;
+      state.stream = data;
+      state.streamError = null;
+      const signature = streamSignature(data);
+      if (signature !== state.streamSignature) {
+        state.streamSignature = signature;
+        renderConsole();
+      }
+    } catch (error) {
+      if (state.consoleAgent !== agent) return;
+      state.streamLoading = false;
+      state.streamError = String(error.message || error);
+      renderConsole();
+    }
+  }
+
+  function eventHtml(event) {
+    const kind = String(event.kind || "tool").toLowerCase();
+    const time = esc(timeLabel(event.timestamp));
+    const text = String(event.text || "");
+    const title = String(event.title || "");
+
+    if (kind === "reasoning") {
+      const long = text.length > 280;
+      const preview = long ? trim(text, 280) : text;
+      return '<div class="ev ev-think">' +
+        '<div class="ev-meta"><span class="ev-kind">Thinking</span>' +
+          (title && title.toLowerCase() !== "thinking" ? '<span class="ev-status">' + esc(trim(title, 70)) + "</span>" : "") +
+          '<span class="ev-time">' + time + "</span>" +
+        "</div>" +
+        '<p class="think-text">' + esc(preview) + "</p>" +
+        (long
+          ? '<details class="ev-details"><summary>Read full reasoning</summary><p>' + esc(text) + "</p></details>"
+          : "") +
+      "</div>";
+    }
+
+    if (kind === "assistant") {
+      return '<div class="ev ev-note">' +
+        '<div class="ev-meta"><span class="ev-kind">Note</span><span class="ev-time">' + time + "</span></div>" +
+        '<div class="ev-note-text">' + inlineMarkup(text || title) + "</div>" +
+      "</div>";
+    }
+
+    if (kind === "tool_code") {
+      const file = event.file_path || title || "";
+      const code = String(event.code_preview || text || "");
+      const allLines = code.split("\n");
+      const visible = allLines.slice(0, 120);
+      const lines = visible.map((line) => {
+        const cls = line.startsWith("+") ? " plus" : line.startsWith("-") ? " minus" : "";
+        return '<span class="code-line' + cls + '">' + esc(line || " ") + "</span>";
+      }).join("");
+      return '<div class="ev ev-code">' +
+        '<div class="ev-meta"><span class="ev-kind">Code</span>' +
+          (file ? '<span class="file-badge">' + esc(file) + "</span>" : "") +
+          '<span class="ev-time">' + time + "</span>" +
+        "</div>" +
+        '<div class="code-diff">' + (lines || '<span class="code-line">—</span>') + "</div>" +
+        (allLines.length > visible.length ? '<div class="ev-tool-details"><span class="muted" style="font-size:10px">… ' + (allLines.length - visible.length) + " more lines</span></div>" : "") +
+      "</div>";
+    }
+
+    if (kind === "trial_mined" || kind === "verification") {
+      const status = String(event.status || "info").toLowerCase();
+      const cls = status === "pass" ? "pass" : status === "fail" ? "fail" : "info";
+      const label = status === "pass" ? "PASS" : status === "fail" ? "FAIL" : kind === "verification" ? "VERIFIED" : "MINED";
+      const pillCls = cls === "pass" ? "ok" : cls === "fail" ? "bad" : "info";
+      const name = event.strategy_name || title || "Trial";
+      const trialId = event.trial_id || "";
+      const diffCode = String(event.code_preview || "");
+      const diffHtml = diffCode
+        ? '<details class="ev-tool-details" style="margin-top:8px"><summary>Code diff' +
+            (event.file_path ? " · " + esc(event.file_path) : "") +
+            '</summary><div class="code-diff">' +
+            diffCode.split("\n").slice(0, 60).map((line) => {
+              const lcls = line.startsWith("+") ? " plus" : line.startsWith("-") ? " minus" : "";
+              return '<span class="code-line' + lcls + '">' + esc(line || " ") + "</span>";
+            }).join("") +
+          "</div></details>"
+        : "";
+      return '<div class="ev" style="padding:0;border:0;background:transparent">' +
+        '<div class="verdict ' + cls + '">' +
+          '<span class="pill ' + pillCls + '">' + label + "</span>" +
+          '<div class="verdict-main">' +
+            '<div class="verdict-title">' + esc(name) + "</div>" +
+            (text ? '<div class="verdict-sub" style="white-space:normal;color:#a8b7c9;margin-top:2px">' + esc(trim(text, 240)) + "</div>" : "") +
+            (trialId ? '<div class="verdict-sub">' + esc(trialId) + "</div>" : "") +
+          "</div>" +
+          (isNum(event.sharpe) ? '<span class="verdict-sharpe">Sharpe ' + num(event.sharpe, 2) + "</span>" : "") +
+          (trialId ? '<button type="button" class="verdict-link" data-inspect-trial="' + esc(trialId) + '">Inspect trial →</button>' : "") +
+        "</div>" +
+        diffHtml +
+      "</div>";
+    }
+
+    if (kind === "feedback" || kind === "heartbeat") {
+      const stripText = text || title || event.command || "";
+      return '<div class="ev ev-strip">' +
+        '<span class="ev-kind">' + esc(kind) + "</span>" +
+        '<span class="strip-text">' + esc(trim(stripText, 220)) + "</span>" +
+        '<span class="ev-time">' + time + "</span>" +
+      "</div>";
+    }
+
+    const toolLabels = {
+      tool_mine: "Mine", tool_verify: "Verify", tool_inspect: "Inspect",
+      tool_feedback: "Feedback", tool_shell: "Shell", tool: "Tool",
+    };
+    const command = event.command || text || title || "";
+    const output = String(event.output || "");
+    return '<div class="ev ev-tool">' +
+      '<div class="ev-meta"><span class="ev-kind">' + esc(toolLabels[kind] || "Tool") + "</span>" +
+        (event.status ? '<span class="ev-status ' + esc(String(event.status).toLowerCase()) + '">' + esc(event.status) + "</span>" : "") +
+        '<span class="ev-time">' + time + "</span>" +
+      "</div>" +
+      (command ? '<div class="cmd"><span class="prompt">$</span> ' + esc(command) + "</div>" : "") +
+      (output
+        ? '<details class="ev-tool-details"><summary>Output · ' + output.split("\n").length + " lines</summary>" +
+          '<pre class="ev-output">' + esc(output) + "</pre></details>"
+        : "") +
+    "</div>";
+  }
+
+  function consoleStatusInfo() {
+    if (state.replay.active) return { cls: "replay", label: "REPLAYING" };
+    const data = state.stream;
+    if (!data) return { cls: "idle", label: state.streamLoading ? "CONNECTING" : "WAITING" };
+    if (data.is_live) return { cls: "live", label: "LIVE GENERATING" };
+    if (data.source === "opencode") return { cls: "session", label: "OPENCODE SESSION" };
+    if (data.source === "stream_file") return { cls: "session", label: "STREAM TRACE" };
+    return { cls: "trace", label: "RESEARCH TRACE" };
+  }
+
+  function consoleBodyHtml() {
+    const data = state.stream;
+    if (state.consoleTab === "hypothesis") return hypothesisHtml();
+    if (state.consoleTab === "code") return codeHtml();
+
+    if (state.streamError && !data) {
+      return '<div class="console-error"><span>Agent stream unavailable. <span class="mono">' + esc(trim(state.streamError, 150)) + '</span></span>' +
+        '<button type="button" class="btn" id="stream-retry">Retry</button></div>';
+    }
+    if (!data) {
+      return '<div class="stream-empty">Connecting to <span class="mono">/api/agent-stream</span>…<br>Recorded events and the reconstructed trial trace load here.</div>';
+    }
+
+    const events = activeStreamEvents();
+    const visible = state.replay.active ? events.slice(0, state.replay.index) : events;
+    const sourceLabel = state.replay.active
+      ? "Replay · " + state.replay.speed + "×"
+      : state.consoleSource === "timeline"
+        ? "Trial trace"
+        : data.source === "opencode"
+          ? "OpenCode stream"
+          : data.source === "stream_file"
+            ? "Stream file"
+            : "Reconstructed trace";
+    const countLabel = state.replay.active
+      ? state.replay.index + " / " + state.replay.total
+      : visible.length + (visible.length === 1 ? " event" : " events");
+    const feed = visible.length
+      ? visible.map(eventHtml).join("")
+      : '<div class="stream-empty">No events recorded for this agent yet.<br>' +
+        (state.consoleSource === "timeline"
+          ? "The reconstructed trial trace will appear once trials land."
+          : "Start a mining sweep — reasoning, code, and verification will stream in live.") +
+        "</div>";
+
+    return '<div class="stream-topline">' +
+        '<span>' + esc(sourceLabel) + (data.is_live && !state.replay.active ? ' · <span class="live-note">live</span>' : "") + "</span>" +
+        '<span>' + esc(countLabel) + "</span>" +
+      "</div>" +
+      '<div class="stream-feed" id="stream-feed">' + feed + "</div>";
+  }
+
+  function hypothesisHtml() {
+    const data = state.stream;
+    if (!data) {
+      return '<div class="stream-empty">Waiting for the agent stream…<br>Hypothesis, heartbeat and stats appear once connected.</div>';
+    }
+    const summary = data.summary || {};
+    const heartbeat = data.heartbeat || {};
+    const session = data.session || {};
+    const step = isNum(heartbeat.step) ? heartbeat.step : null;
+    const maxSteps = isNum(heartbeat.max_steps) ? heartbeat.max_steps : null;
+    const progress = step != null && maxSteps ? Math.max(0, Math.min(100, (step / maxSteps) * 100)) : null;
+    const action = heartbeat.current_action || session.title || "No heartbeat recorded.";
+    const latestTrial = summary.latest_trial_id || "";
+    const stats = [
+      ["Trials", summary.n_trials],
+      ["Verified", summary.n_verified],
+      ["Passed", summary.n_passed],
+      ["Best Sharpe", summary.best_sharpe],
+      ["Best Base", summary.best_base_sharpe],
+    ].map(([label, value]) =>
+      '<div class="hstat"><div class="k">' + esc(label) + '</div><div class="v">' +
+        (label === "Best Sharpe" || label === "Best Base" ? num(value, 2) : num(value, 0)) + "</div></div>"
+    ).join("");
+
+    return '<div class="hyp-wrap">' +
+      '<div class="hyp-kicker">Current hypothesis</div>' +
+      (summary.latest_hypothesis
+        ? '<blockquote class="hyp-quote">“' + esc(summary.latest_hypothesis) + '”</blockquote>'
+        : '<blockquote class="hyp-quote muted">No hypothesis recorded for this agent yet.</blockquote>') +
+      '<div class="hb-box">' +
+        '<div class="hb-top"><span class="hb-label">Heartbeat</span><span class="hb-action">' + esc(action) + "</span></div>" +
+        (progress != null
+          ? '<div class="progress"><span style="width:' + progress.toFixed(1) + '%"></span></div>' +
+            '<div class="hb-meta">step ' + step + " / " + maxSteps + " · " + esc(heartbeat.status || "running") + "</div>"
+          : '<div class="hb-meta">status ' + esc(heartbeat.status || "unknown") +
+            (heartbeat.fresh === false ? " · stale" : "") +
+            (heartbeat.updated_at ? " · updated " + esc(timeLabel(heartbeat.updated_at)) : "") + "</div>") +
+      "</div>" +
+      '<div class="hyp-stats">' + stats + "</div>" +
+      (latestTrial
+        ? '<button type="button" class="btn" data-inspect-trial="' + esc(latestTrial) + '">Inspect latest trial · ' + esc(trim(latestTrial, 28)) + " →</button>"
+        : "") +
+    "</div>";
+  }
+
+  function latestCodeInfo() {
+    const data = state.stream;
+    const summary = (data && data.summary) || {};
+    let code = summary.latest_code || "";
+    let path = summary.latest_code_path || "";
+    if (!code && data) {
+      const latest = sortedEvents(data.events).filter((event) => event.kind === "tool_code" && (event.code_preview || event.text)).pop();
+      if (latest) {
+        code = latest.code_preview || latest.text || "";
+        path = path || latest.file_path || "";
+      }
+    }
+    return { code: String(code || ""), path: String(path || "") };
+  }
+
+  function codeHtml() {
+    if (!state.stream) {
+      return '<div class="stream-empty">Waiting for the agent stream…<br>The latest sandboxed strategy source appears here.</div>';
+    }
+    const info = latestCodeInfo();
+    if (!info.code) {
+      return '<div class="stream-empty">No code snapshot recorded yet.<br>The next mined strategy will show its source here.</div>';
+    }
+    const lines = info.code.split("\n").length;
+    return '<div class="console-code-head">' +
+        '<span class="file-badge">' + esc(info.path || "latest_strategy.py") + "</span>" +
+        '<span class="muted mono" style="font-size:10px">' + lines + " lines</span>" +
+        '<span class="spacer"></span>' +
+        '<button type="button" class="btn" id="console-copy-code">Copy code</button>' +
+      "</div>" +
+      '<pre class="console-code"><code>' + esc(info.code) + "</code></pre>";
+  }
+
+  function consoleChips(data) {
+    const summary = (data && data.summary) || {};
+    const heartbeat = (data && data.heartbeat) || {};
+    const fallback = findOverviewAgent(state.consoleIsland, state.consoleAgent) || {};
+    const step = heartbeat.step != null ? heartbeat.step : fallback.step;
+    const maxSteps = heartbeat.max_steps != null ? heartbeat.max_steps : fallback.max_steps;
+    const picks = [];
+    if (step != null) {
+      const pctStep = maxSteps ? Math.max(0, Math.min(100, (step / maxSteps) * 100)) : null;
+      picks.push('<span class="cchip"><b>step ' + esc(step) + (maxSteps ? "/" + esc(maxSteps) : "") + "</b>" +
+        (pctStep != null ? '<span class="mini-progress"><span style="width:' + pctStep.toFixed(0) + '%"></span></span>' : "") +
+        "</span>");
+    }
+    const nTrials = summary.n_trials != null ? summary.n_trials : fallback.n_trials;
+    if (nTrials != null) picks.push('<span class="cchip"><b>' + esc(nTrials) + "</b> trials</span>");
+    const nPassed = summary.n_passed != null ? summary.n_passed : fallback.n_passed;
+    if (nPassed != null) picks.push('<span class="cchip"><b class="' + (nPassed > 0 ? "pos" : "") + '">' + esc(nPassed) + "✓</b> passed</span>");
+    const best = summary.best_sharpe != null ? summary.best_sharpe : fallback.best_sharpe;
+    if (isNum(best)) picks.push('<span class="cchip">Sharpe <b>' + num(best, 2) + "</b></span>");
+    const base = summary.best_base_sharpe;
+    if (isNum(base)) picks.push('<span class="cchip">base <b>' + num(base, 2) + "</b></span>");
+    return picks.join("");
+  }
+
+  function renderConsole() {
+    const panel = $("console");
+    if (!state.consoleOpen) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+
+    const data = state.stream;
+    const status = consoleStatusInfo();
+    const statusEl = $("console-status");
+    statusEl.className = "live-status " + status.cls;
+    statusEl.textContent = status.label;
+
+    $("console-agent").textContent = state.consoleAgent || "—";
+    $("console-agent").title = (data && data.session && data.session.title) || state.consoleAgent || "";
+    const islandTag = $("console-island");
+    islandTag.hidden = !state.consoleIsland;
+    islandTag.textContent = state.consoleIsland || "";
+    const model = $("console-model");
+    const modelText = modelLabel(data && data.model);
+    model.hidden = !modelText;
+    model.textContent = modelText;
+
+    $("console-metrics").innerHTML = consoleChips(data);
+
+    const replayBtn = $("replay-btn");
+    const eventsAvailable = activeStreamEvents().length > 0;
+    replayBtn.textContent = state.replay.active ? "■ Stop" : "▶ Replay";
+    replayBtn.classList.toggle("playing", state.replay.active);
+    replayBtn.disabled = !eventsAvailable && !state.replay.active;
+    const speedBtn = $("speed-btn");
+    speedBtn.hidden = !state.replay.active;
+    speedBtn.textContent = (state.replay.speed || 1) + "×";
+    $("replay-counter").textContent = state.replay.active
+      ? state.replay.index + " / " + state.replay.total
+      : "";
+
+    $("console-tabbar").querySelectorAll("[data-ctab]").forEach((button) => {
+      button.classList.toggle("active", button.getAttribute("data-ctab") === state.consoleTab);
+    });
+
+    const right = $("console-tab-right");
+    const canToggleSource = state.consoleTab === "stream" && data &&
+      data.source === "opencode" && Array.isArray(data.timeline) && data.timeline.length > 0;
+    if (canToggleSource) {
+      right.innerHTML = '<div class="seg">' +
+        '<button type="button" class="seg-btn' + (state.consoleSource !== "timeline" ? " active" : "") + '" data-src="opencode">OpenCode Stream</button>' +
+        '<button type="button" class="seg-btn' + (state.consoleSource === "timeline" ? " active" : "") + '" data-src="timeline">Trial Trace</button>' +
+      "</div>";
+    } else {
+      right.innerHTML = "";
+    }
+
+    const oldFeed = $("stream-feed");
+    const previous = oldFeed
+      ? { top: oldFeed.scrollTop, stick: oldFeed.scrollHeight - oldFeed.scrollTop - oldFeed.clientHeight < 70 }
+      : null;
+    $("console-body").innerHTML = consoleBodyHtml();
+    const newFeed = $("stream-feed");
+    if (newFeed) {
+      newFeed.scrollTop = (state.replay.active || !previous || previous.stick) ? newFeed.scrollHeight : previous.top;
+    }
+  }
+
+  function openConsole(island, agent) {
+    let targetIsland = island || null;
+    let targetAgent = agent || null;
+    if (!targetAgent && targetIsland) {
+      const islandData = ((state.overview && state.overview.islands) || []).find((item) => item.island === targetIsland);
+      const agents = (islandData && islandData.agents) || [];
+      if (agents.length) {
+        targetAgent = agents.slice().sort((a, b) => {
+          const ap = isNum(a.best_sharpe) ? a.best_sharpe : -1e9;
+          const bp = isNum(b.best_sharpe) ? b.best_sharpe : -1e9;
+          return (b.n_passed || 0) - (a.n_passed || 0) || bp - ap;
+        })[0].agent;
+      }
+    }
+    if (!targetAgent) return;
+    resetReplay();
+    state.consoleOpen = true;
+    state.consoleAgent = targetAgent;
+    state.consoleIsland = targetIsland;
+    state.consoleTab = "stream";
+    state.consoleSource = "opencode";
+    state.stream = null;
+    state.streamError = null;
+    state.streamSignature = null;
+    state.streamLoading = false;
+    renderConsole();
+    loadStream();
+  }
+
+  function closeConsole() {
+    resetReplay();
+    state.consoleOpen = false;
+    $("console").hidden = true;
+  }
+
   // ---------- chart ----------
   function renderChart() {
     const svg = $("chart");
     const curves = state.curves || [];
-    const curvesWithPoints = curves.filter((c) => Array.isArray(c.points) && c.points.length);
-    $("chart-sub").textContent = curvesWithPoints.length
-      ? curvesWithPoints.length + " series · " + (state.island || "all islands")
+    const withPoints = curves.filter((c) => Array.isArray(c.points) && c.points.length);
+    const strategies = withPoints.filter((c) => c.is_benchmark !== true);
+    const benchmarks = withPoints.filter((c) => c.is_benchmark === true);
+    const benchmarkPresent = benchmarks.length > 0;
+    $("benchmark-toggle").hidden = !benchmarkPresent;
+    $("benchmark-toggle").classList.toggle("on", benchmarkPresent && state.showBenchmark);
+    const visibleCurves = strategies.concat(benchmarkPresent && state.showBenchmark ? benchmarks : []);
+    $("chart-sub").textContent = visibleCurves.length
+      ? strategies.length + " strategies" +
+        (benchmarkPresent && state.showBenchmark ? " · benchmark" : "") +
+        " · " + (state.island || "all islands")
       : "—";
-    $("chart-empty").style.display = curvesWithPoints.length ? "none" : "grid";
+    $("chart-empty").style.display = visibleCurves.length ? "none" : "grid";
     const legend = $("legend");
 
-    if (!curvesWithPoints.length) {
+    if (!visibleCurves.length) {
       svg.innerHTML = "";
       legend.innerHTML = "";
       return;
@@ -894,14 +1679,17 @@
     const plotW = W - pad.left - pad.right;
     const plotH = H - pad.top - pad.bottom;
 
-    const dates = Array.from(new Set(curvesWithPoints.flatMap((c) => c.points.map((p) => p.date)))).sort();
+    const dates = Array.from(new Set(visibleCurves.flatMap((c) => c.points.map((p) => p.date)))).sort();
     const dateIndex = new Map(dates.map((date, index) => [date, index]));
-    const series = curvesWithPoints.map((curve, index) => {
+    const series = visibleCurves.map((curve) => {
+      const isBenchmark = curve.is_benchmark === true;
+      const strategyIndex = strategies.indexOf(curve);
       const points = curve.points.filter((p) => dateIndex.has(p.date));
       const rets = points.map((p) => p.equity - 1);
       return {
         curve,
-        color: PALETTE[index % PALETTE.length],
+        isBenchmark,
+        color: isBenchmark ? BENCHMARK_COLOR : PALETTE[(strategyIndex < 0 ? 0 : strategyIndex) % PALETTE.length],
         points,
         min: rets.length ? Math.min(...rets) : 0,
         max: rets.length ? Math.max(...rets) : 0,
@@ -920,14 +1708,12 @@
     const pctLabel = (value) => (value * 100).toFixed(0) + "%";
 
     const parts = [];
-    // horizontal grid + y labels
     for (let i = 0; i <= 4; i++) {
       const value = lo + ((hi - lo) * i) / 4;
       const y = yFor(value);
       parts.push('<line class="grid-line" x1="' + pad.left + '" y1="' + y.toFixed(1) + '" x2="' + (W - pad.right) + '" y2="' + y.toFixed(1) + '"/>');
       parts.push('<text class="axis-text" x="' + (pad.left - 9) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end">' + pctLabel(value) + "</text>");
     }
-    // x labels
     const ticks = Math.min(6, dates.length);
     for (let i = 0; i < ticks; i++) {
       const index = Math.round((i / Math.max(ticks - 1, 1)) * (dates.length - 1));
@@ -937,7 +1723,7 @@
     }
 
     const selectedId = state.selected;
-    const hasSelection = series.some((s) => s.curve.trial_id === selectedId);
+    const hasSelection = series.some((s) => !s.isBenchmark && s.curve.trial_id === selectedId);
 
     series.forEach((s) => {
       if (!s.points.length) return;
@@ -950,13 +1736,18 @@
         path += (index === prevIndex + 1 ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1) + " ";
         prevIndex = index;
       });
-      const isSelected = s.curve.trial_id === selectedId;
-      const dim = hasSelection && !isSelected;
-      const width = isSelected ? 2.7 : 1.7;
-      const opacity = dim ? 0.32 : 1;
-      const title = s.curve.strategy_name + " · " + num(s.curve.sharpe, 2);
-      parts.push('<path class="series-line" d="' + path.trim() + '" stroke="' + s.color + '" stroke-width="' + width + '" opacity="' + opacity + '"><title>' + esc(title) + "</title></path>");
-      parts.push('<path class="series-hit" d="' + path.trim() + '" data-trial="' + esc(s.curve.trial_id) + '"></path>');
+      const title = (s.curve.strategy_name || s.curve.trial_id) + " · " + num(s.curve.sharpe, 2);
+      if (s.isBenchmark) {
+        parts.push('<path class="series-line benchmark-line" d="' + path.trim() + '" stroke="' + BENCHMARK_COLOR +
+          '" stroke-width="1.7" stroke-dasharray="5 4" opacity="0.82"><title>' + esc(title) + "</title></path>");
+      } else {
+        const isSelected = s.curve.trial_id === selectedId;
+        const dim = hasSelection && !isSelected;
+        const width = isSelected ? 2.7 : 1.7;
+        const opacity = dim ? 0.32 : 1;
+        parts.push('<path class="series-line" d="' + path.trim() + '" stroke="' + s.color + '" stroke-width="' + width + '" opacity="' + opacity + '"><title>' + esc(title) + "</title></path>");
+        parts.push('<path class="series-hit" d="' + path.trim() + '" data-trial="' + esc(s.curve.trial_id) + '"></path>');
+      }
     });
 
     parts.push('<line class="crosshair" id="crosshair" x1="0" y1="' + pad.top + '" x2="0" y2="' + (pad.top + plotH) + '"/>');
@@ -964,8 +1755,15 @@
     parts.push('<rect id="hover-area" x="' + pad.left + '" y="' + pad.top + '" width="' + plotW + '" height="' + plotH + '" fill="transparent" style="cursor:crosshair"/>');
     svg.innerHTML = parts.join("");
 
-    // legend
-    legend.innerHTML = series.map((s) => {
+    // legend: strategies first, benchmark last
+    const legendHtml = series.map((s) => {
+      if (s.isBenchmark) {
+        return '<span class="legend-item bench" title="Nifty 50 benchmark">' +
+          '<span class="legend-swatch dashed"></span>' +
+          '<span>' + esc(s.curve.strategy_name || "Nifty 50") + "</span>" +
+          '<span class="legend-sharpe">' + signedPct(s.curve.total_return) + " · Sh " + num(s.curve.sharpe, 2) + "</span>" +
+        "</span>";
+      }
       const active = s.curve.trial_id === selectedId;
       return '<button type="button" class="legend-item' + (active ? " active" : "") + '" data-trial="' + esc(s.curve.trial_id) + '">' +
         '<span class="legend-swatch" style="background:' + s.color + '"></span>' +
@@ -973,6 +1771,7 @@
         '<span class="legend-sharpe">' + num(s.curve.sharpe, 2) + "</span>" +
       "</button>";
     }).join("");
+    legend.innerHTML = legendHtml;
 
     // interactions
     svg.querySelectorAll(".series-hit").forEach((node) => {
@@ -982,7 +1781,7 @@
         if (trialId) selectTrial(trialId);
       });
     });
-    legend.querySelectorAll(".legend-item").forEach((node) => {
+    legend.querySelectorAll(".legend-item[data-trial]").forEach((node) => {
       node.addEventListener("click", () => {
         const trialId = node.getAttribute("data-trial");
         if (trialId) selectTrial(trialId);
@@ -997,12 +1796,13 @@
 
     series.forEach((s) => {
       const dot = document.createElementNS(svgNS, "circle");
-      dot.setAttribute("r", "3.5");
+      dot.setAttribute("r", s.isBenchmark ? "3" : "3.5");
       dot.setAttribute("fill", s.color);
       dot.setAttribute("stroke", "#08111a");
       dot.setAttribute("stroke-width", "1.5");
       dot.setAttribute("class", "hover-dot");
       dot.dataset.trial = s.curve.trial_id;
+      dot.dataset.benchmark = s.isBenchmark ? "1" : "";
       dotsGroup.appendChild(dot);
     });
 
@@ -1044,10 +1844,14 @@
         rows.map(({ s, point }) => {
           const ret = point.equity - 1;
           const color = ret > 0 ? "#34d399" : ret < 0 ? "#fb7185" : "#b6c2d2";
+          const swatch = s.isBenchmark
+            ? '<span class="tt-swatch dashed"></span>'
+            : '<span class="tt-swatch" style="background:' + s.color + '"></span>';
           return '<div class="tt-row">' +
-            '<span class="tt-swatch" style="background:' + s.color + '"></span>' +
+            swatch +
             '<span class="tt-name">' + esc(s.curve.strategy_name || s.curve.trial_id) + "</span>" +
             '<span class="tt-val" style="color:' + color + '">' + signedPct(ret) + "</span>" +
+            (isNum(s.curve.sharpe) ? '<span class="tt-sharpe">Sh ' + num(s.curve.sharpe, 2) + "</span>" : "") +
           "</div>";
         }).join("");
       const wrapRect = $("chart-wrap").getBoundingClientRect();
@@ -1068,7 +1872,7 @@
       const scaleY = H / rect.height;
       const clickY = (event.clientY - rect.top) * scaleY;
       let best = null, bestDistance = Infinity;
-      series.forEach((s) => {
+      series.filter((s) => !s.isBenchmark).forEach((s) => {
         const point = s.points.find((p) => p.date === date);
         if (!point) return;
         const distance = Math.abs(yFor(point.equity - 1) - clickY);
@@ -1109,8 +1913,17 @@
       });
     });
 
+    const scoped = scopedTrials();
+    $("filter-count-all").textContent = scoped.length;
+    $("filter-count-passed").textContent = scoped.filter((t) => t.overall_passed === true).length;
+    $("filter-count-verified").textContent = scoped.filter((t) => t.verified === true).length;
+    $("trial-filters").querySelectorAll("[data-filter]").forEach((button) => {
+      button.classList.toggle("active", button.getAttribute("data-filter") === state.trialFilter);
+    });
+
     const rows = sortedTrials();
     $("trial-count").textContent = rows.length + (rows.length === 1 ? " trial" : " trials") +
+      (state.trialFilter !== "all" ? " · " + state.trialFilter : "") +
       (state.island ? " · " + state.island : "") + (state.agent ? " / " + state.agent : "");
 
     if (!rows.length) {
@@ -1150,7 +1963,7 @@
     renderTable();
     renderChart();
     try {
-      state.detail = await getJSON("/api/trial/" + encodeURIComponent(trialId));
+      state.detail = await getJSON("/api/trial/" + encodeURIComponent(trialId) + experimentQuery());
       renderDetail();
     } catch (error) {
       state.detail = null;
@@ -1189,7 +2002,6 @@
     if (detail.weighting) explanation += ", weighted " + detail.weighting;
     explanation += ".";
 
-    // Cost sensitivity
     const profileOrder = ["gross", "statutory", "base", "stress"].concat(
       Object.keys(cost).filter((key) => !["gross", "statutory", "base", "stress"].includes(key))
     );
@@ -1206,7 +2018,6 @@
       "</tr>";
     }).join("");
 
-    // Trimmed comparison
     const trimmedRows = base && trimmed ? [
       ["CAGR", pct(base.cagr), pct(trimmed.cagr), trimmed.cagr - base.cagr],
       ["Sharpe", num(base.sharpe, 2), num(trimmed.sharpe, 2), trimmed.sharpe - base.sharpe],
@@ -1216,7 +2027,6 @@
       '</td><td class="num ' + signClass(row[3]) + '">' + (isNum(row[3]) ? (row[3] > 0 ? "+" : "") + (Math.abs(row[3]) < 1 ? (row[3] * 100).toFixed(1) + "pp" : num(row[3], 2)) : "—") + "</td></tr>"
     ).join("") : '<tr><td colspan="4" class="muted">No trimmed comparison recorded.</td></tr>';
 
-    // Regime split
     const breakdown = report.regime_breakdown || {};
     const yearsSource = breakdown.years || {};
     const years = Object.keys(yearsSource).filter((key) => /^\d{4}$/.test(key)).sort();
@@ -1237,7 +2047,6 @@
       "</div>";
     }).join("");
 
-    // Gates
     const gateOrder = report.gate_order || ["causality_perturbation", "trim_top_trades", "execution_delay", "parameter_stability", "dsr", "pbo", "base_cost_sharpe", "min_trades"];
     const gateMap = new Map((report.gates || []).map((gate) => [gate.name, gate]));
     const gateRows = gateOrder.map((name) => {
@@ -1363,6 +2172,7 @@
     renderChart();
     renderTable();
     renderDetail();
+    renderConsole();
   }
 
   function renderUpdated() {
@@ -1383,11 +2193,25 @@
   });
 
   $("islands").addEventListener("click", (event) => {
+    const traceButton = event.target.closest("[data-island-trace]");
+    if (traceButton) {
+      const card = traceButton.closest("[data-island]");
+      openConsole(traceButton.getAttribute("data-island-trace"), null);
+      if (card) state.expanded.add(card.getAttribute("data-island"));
+      renderIslands();
+      return;
+    }
     const agentButton = event.target.closest("[data-agent]");
     if (agentButton) {
       const card = agentButton.closest("[data-island]");
       const island = card ? card.getAttribute("data-island") : state.island;
-      setFilter(island, agentButton.getAttribute("data-agent"));
+      const agent = agentButton.getAttribute("data-agent");
+      if (state.island === island && state.agent === agent) {
+        openConsole(island, agent);
+        return;
+      }
+      setFilter(island, agent);
+      openConsole(island, agent);
       return;
     }
     const head = event.target.closest("[data-island-toggle]");
@@ -1395,6 +2219,81 @@
       setFilter(head.getAttribute("data-island-toggle"), null);
     }
   });
+
+  $("trial-filters").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-filter]");
+    if (!button) return;
+    state.trialFilter = button.getAttribute("data-filter");
+    renderTable();
+  });
+
+  $("benchmark-toggle").addEventListener("click", () => {
+    state.showBenchmark = !state.showBenchmark;
+    renderChart();
+  });
+
+  $("console-tabbar").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-ctab]");
+    if (!button) return;
+    const tab = button.getAttribute("data-ctab");
+    if (tab === state.consoleTab) return;
+    state.consoleTab = tab;
+    renderConsole();
+  });
+
+  $("console-tab-right").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-src]");
+    if (!button) return;
+    const source = button.getAttribute("data-src");
+    if (source === state.consoleSource) return;
+    resetReplay();
+    state.consoleSource = source;
+    renderConsole();
+  });
+
+  $("console-body").addEventListener("click", async (event) => {
+    const inspectButton = event.target.closest("[data-inspect-trial]");
+    if (inspectButton) {
+      const trialId = inspectButton.getAttribute("data-inspect-trial");
+      if (trialId) {
+        selectTrial(trialId);
+        return;
+      }
+    }
+    const retry = event.target.closest("#stream-retry");
+    if (retry) {
+      state.streamError = null;
+      state.streamSignature = null;
+      renderConsole();
+      loadStream();
+      return;
+    }
+    const copyButton = event.target.closest("#console-copy-code");
+    if (copyButton) {
+      const info = latestCodeInfo();
+      if (!info.code) return;
+      try {
+        await navigator.clipboard.writeText(info.code);
+        copyButton.textContent = "Copied ✓";
+        setTimeout(() => { copyButton.textContent = "Copy code"; }, 1600);
+      } catch (error) {
+        copyButton.textContent = "Copy failed";
+      }
+    }
+  });
+
+  $("replay-btn").addEventListener("click", () => {
+    if (state.replay.active) stopReplay();
+    else startReplay();
+  });
+
+  $("speed-btn").addEventListener("click", () => {
+    state.replay.speed = state.replay.speed === 2 ? 1 : 2;
+    if (state.replay.active) scheduleReplayTick();
+    renderConsole();
+  });
+
+  $("console-close").addEventListener("click", closeConsole);
 
   $("experiment-select").addEventListener("change", (event) => {
     state.experiment = event.target.value || null;
@@ -1405,6 +2304,11 @@
     state.codeOpen = false;
     state.trials = [];
     state.curves = [];
+    closeConsole();
+    state.stream = null;
+    state.streamSignature = null;
+    state.streamError = null;
+    state.streamLoading = false;
     loadData();
   });
 
@@ -1421,7 +2325,17 @@
     if (state.live && !document.hidden && !state.loading) loadData();
   }, REFRESH_MS);
 
+  setInterval(() => {
+    if (state.consoleOpen && state.live && !state.replay.active && !document.hidden && !state.streamLoading) {
+      loadStream();
+    }
+  }, STREAM_REFRESH_MS);
+
   setInterval(renderUpdated, 1000);
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.consoleOpen && state.live && !state.replay.active) loadStream();
+  });
 
   loadData();
 })();

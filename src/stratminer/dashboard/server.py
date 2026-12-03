@@ -57,6 +57,16 @@ def _first_param(query: dict[str, list[str]], name: str) -> str | None:
     return value or None
 
 
+def _bool_param(query: dict[str, list[str]], name: str, default: bool) -> bool:
+    values = query.get(name)
+    if not values:
+        return default
+    value = values[-1].strip().lower()
+    if not value:
+        return default
+    return value not in {"0", "false", "no", "off"}
+
+
 class DashboardServer(ThreadingHTTPServer):
     """Threaded loopback server carrying one data provider."""
 
@@ -157,7 +167,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         base: DashboardDataProvider = self.server.provider  # type: ignore[attr-defined]
         requested = _first_param(query, "experiment")
         if requested and requested != base.experiment_id:
-            return DashboardDataProvider(base.project_root, requested)
+            return DashboardDataProvider(base.project_root, requested, base.opencode_db_path)
         return base
 
     def _route(self) -> None:
@@ -196,6 +206,17 @@ class _DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     scoped.get_equity_curves(
                         island=_first_param(query, "island"),
+                        limit=limit,
+                        include_benchmark=_bool_param(query, "benchmark", True),
+                    )
+                )
+                return
+            if path == "/api/agent-stream":
+                limit = _int_param(query, "limit", 60, low=1, high=200)
+                self._send_json(
+                    scoped.get_agent_stream(
+                        island=_first_param(query, "island"),
+                        agent=_first_param(query, "agent"),
                         limit=limit,
                     )
                 )

@@ -9,6 +9,7 @@ an ephemeral loopback port exactly as the CLI would.
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -19,7 +20,7 @@ import httpx
 import polars as pl
 import pytest
 
-from stratminer.dashboard import create_server
+from stratminer.dashboard import DashboardDataProvider, create_server
 from stratminer.registry import TrialRegistry, append_feedback
 from stratminer.types import (
     BacktestResult,
@@ -809,3 +810,648 @@ def test_empty_project_is_safe(tmp_path: Path) -> None:
             assert http.get("/api/feed").json() == []
             assert http.get("/api/feedback").json() == []
             assert http.get("/api/trial/none").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Live agent stream: reconstructed timeline
+# ---------------------------------------------------------------------------
+
+STREAM_ISLAND = "exp2_island_1"
+STREAM_AGENT = "delivery_miner"
+STREAM_TRIAL_A = "t1-stream-alpha"
+STREAM_TRIAL_B = "t1-stream-beta"
+
+STREAM_SOURCE_V1 = '''"""Stream candidate v1 used by the agent-stream tests."""
+
+import polars as pl
+
+
+def generate_signals(panel, params):
+    window = 20
+    return panel.select(pl.col("close"))
+'''
+
+STREAM_SOURCE_V2 = '''"""Stream candidate v2 used by the agent-stream tests."""
+
+import polars as pl
+import numpy as np
+
+
+def generate_signals(panel, params):
+    window = 60
+    filtered = panel.filter(pl.col("close") > 0.0)
+    return filtered.select(pl.col("close"))
+'''
+
+
+def _build_agent_stream_project(root: Path) -> Path:
+    registry = TrialRegistry(root / "registry")
+    strategy_v1 = StrategySpec(
+        name="softflow_delivery_v1",
+        family="delivery_flow",
+        params={"window": 20},
+        rebalance_freq="W",
+        top_n=15,
+        weighting="inv_vol",
+    )
+    strategy_v2 = StrategySpec(
+        name="softflow_delivery_v2",
+        family="delivery_flow",
+        params={"window": 60},
+        rebalance_freq="W",
+        top_n=15,
+        weighting="inv_vol",
+    )
+
+    candidate_a = root / "registry" / "candidates" / f"{STREAM_TRIAL_A}.py"
+    candidate_a.parent.mkdir(parents=True, exist_ok=True)
+    candidate_a.write_text(STREAM_SOURCE_V1, encoding="utf-8")
+    candidate_b = root / "registry" / "candidates" / f"{STREAM_TRIAL_B}.py"
+    candidate_b.write_text(STREAM_SOURCE_V2, encoding="utf-8")
+
+    trial_a = _trial(
+        trial_id=STREAM_TRIAL_A,
+        strategy=strategy_v1,
+        island=STREAM_ISLAND,
+        agent=STREAM_AGENT,
+        hypothesis="Delivery accumulation predicts short-horizon drift.",
+        sharpe=1.2,
+        start=date(2021, 1, 1),
+        n_days=80,
+        metadata={"candidate_path": str(candidate_a)},
+    )
+    trial_b = _trial(
+        trial_id=STREAM_TRIAL_B,
+        strategy=strategy_v2,
+        island=STREAM_ISLAND,
+        agent=STREAM_AGENT,
+        hypothesis="",
+        sharpe=1.6,
+        start=date(2021, 4, 1),
+        n_days=90,
+        metadata={"candidate_path": str(candidate_b)},
+    )
+
+    registry.register_experiment(_experiment_config())
+    registry.log_trial(EXPERIMENT_ID, trial_a)
+    registry.log_trial(EXPERIMENT_ID, trial_b)
+    registry.log_verification(
+        EXPERIMENT_ID,
+        _verification(
+            STREAM_TRIAL_A,
+            strategy_v1,
+            passed=False,
+            base_sharpe=0.8,
+            trimmed_sharpe=0.1,
+            dsr=0.3,
+            n_eff=2.0,
+            pbo=0.5,
+        ),
+    )
+    registry.log_verification(
+        EXPERIMENT_ID,
+        _verification(
+            STREAM_TRIAL_B,
+            strategy_v2,
+            passed=True,
+            base_sharpe=1.3,
+            trimmed_sharpe=1.1,
+            dsr=0.9,
+            n_eff=2.6,
+            pbo=0.1,
+        ),
+    )
+    registry.close()
+
+    islands_dir = root / "registry" / "islands"
+    islands_dir.mkdir(parents=True, exist_ok=True)
+    (islands_dir / f"{STREAM_AGENT}.json").write_text(
+        json.dumps(
+            {
+                "island": STREAM_ISLAND,
+                "agent": STREAM_AGENT,
+                "status": "mining",
+                "step": "step 3/10",
+                "max_steps": 10,
+                "current_action": "scoring delivery-flow candidates",
+                "updated_at": datetime.now(UTC).isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    append_feedback(
+        root,
+        experiment_id=EXPERIMENT_ID,
+        island=STREAM_ISLAND,
+        agent=STREAM_AGENT,
+        category="gate_diagnosis",
+        severity="high",
+        title="Trim gate erases the delivery edge",
+        detail="Trimming 5% of trades removes the entire premium.",
+        trial_id=STREAM_TRIAL_B,
+    )
+    return root
+
+
+def test_agent_stream_reconstructed_timeline(tmp_path: Path) -> None:
+    root = _build_agent_stream_project(tmp_path / "stream_project")
+    provider = DashboardDataProvider(root, opencode_db_path=tmp_path / "missing.db")
+
+    payload = provider.get_agent_stream(
+        island=STREAM_ISLAND, agent=STREAM_AGENT, limit=50
+    )
+
+    assert payload["experiment_id"] == EXPERIMENT_ID
+    assert payload["island"] == STREAM_ISLAND
+    assert payload["agent"] == STREAM_AGENT
+    assert payload["source"] == "reconstructed"
+    assert payload["sources_available"] == ["reconstructed"]
+    assert payload["events"] == payload["timeline"]
+    assert payload["is_live"] is True
+    assert payload["live_status"] == "mining"
+    assert payload["session"] is None
+    assert payload["heartbeat"]["status"] == "mining"
+    assert payload["heartbeat"]["fresh"] is True
+
+    timeline = payload["timeline"]
+    assert [event["seq"] for event in timeline] == list(range(1, len(timeline) + 1))
+
+    mined = [event for event in timeline if event["kind"] == "trial_mined"]
+    assert [event["trial_id"] for event in mined] == [STREAM_TRIAL_A, STREAM_TRIAL_B]
+    assert mined[0]["code_preview"]
+    assert "window = 20" in mined[0]["code_preview"]
+    assert mined[1]["code_preview"]
+    assert "window = 60" in mined[1]["code_preview"]
+    assert "-" in mined[1]["code_preview"] or "+" in mined[1]["code_preview"]
+    assert mined[1]["file_path"] == f"{STREAM_TRIAL_B}.py"
+
+    verifications = [event for event in timeline if event["kind"] == "verification"]
+    assert len(verifications) == 2
+    assert {event["status"] for event in verifications} == {"pass", "fail"}
+    assert "PASS" in verifications[1]["title"]
+    assert "Base Sharpe" in verifications[1]["text"]
+
+    feedback = [event for event in timeline if event["kind"] == "feedback"]
+    assert len(feedback) == 1
+    assert feedback[0]["title"] == "Trim gate erases the delivery edge"
+
+    heartbeat = [event for event in timeline if event["kind"] == "heartbeat"]
+    assert len(heartbeat) == 1
+    assert heartbeat[0]["status"] == "live"
+
+    summary = payload["summary"]
+    assert summary["n_trials"] == 2
+    assert summary["n_verified"] == 2
+    assert summary["n_passed"] == 1
+    assert summary["best_sharpe"] == pytest.approx(1.6)
+    assert summary["best_base_sharpe"] == pytest.approx(1.3)
+    assert summary["latest_trial_id"] == STREAM_TRIAL_B
+    assert summary["latest_strategy"] == "softflow_delivery_v2"
+    assert summary["latest_hypothesis"] == ""
+    assert summary["latest_code"]
+    assert "window = 60" in summary["latest_code"]
+    assert summary["latest_code_path"] == f"{STREAM_TRIAL_B}.py"
+
+
+def test_agent_stream_http_reconstructed(tmp_path: Path) -> None:
+    root = _build_agent_stream_project(tmp_path / "stream_http_project")
+    with _running_server(root) as url:
+        with httpx.Client(base_url=url, timeout=10.0) as http:
+            payload = _get(
+                http,
+                f"/api/agent-stream?island={STREAM_ISLAND}&agent={STREAM_AGENT}",
+            ).json()
+            assert payload["source"] == "reconstructed"
+            assert payload["summary"]["n_trials"] == 2
+            assert payload["events"]
+
+            limited = _get(
+                http,
+                f"/api/agent-stream?island={STREAM_ISLAND}&limit=2",
+            ).json()
+            assert len(limited["timeline"]) == 2
+            assert len(limited["events"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# Live agent stream: per-agent stream file fallback
+# ---------------------------------------------------------------------------
+
+
+def test_agent_stream_stream_file_fallback(tmp_path: Path) -> None:
+    root = tmp_path / "stream_file_project"
+    islands_dir = root / "registry" / "islands"
+    islands_dir.mkdir(parents=True, exist_ok=True)
+    lines = [
+        {
+            "kind": "reasoning",
+            "title": "Thinking",
+            "text": "Check the delivery premium with API_KEY=supersecret123.",
+            "timestamp": "2026-11-30T20:15:48+00:00",
+        },
+        {
+            "kind": "tool_shell",
+            "title": "shell",
+            "command": "stratminer mine --token mytokenvalue --config exp.yaml",
+            "output": "ok Bearer abcdefghijklmnop",
+            "timestamp": "2026-11-30T20:16:02+00:00",
+        },
+    ]
+    (islands_dir / f"{STREAM_ISLAND}.stream.jsonl").write_text(
+        "\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8"
+    )
+
+    provider = DashboardDataProvider(root, opencode_db_path=tmp_path / "missing.db")
+    payload = provider.get_agent_stream(island=STREAM_ISLAND, limit=50)
+
+    assert payload["source"] == "stream_file"
+    assert payload["sources_available"] == ["stream_file", "reconstructed"]
+    assert len(payload["events"]) == 2
+    assert [event["kind"] for event in payload["events"]] == ["reasoning", "tool_shell"]
+
+    serialized = json.dumps(payload["events"])
+    assert "supersecret123" not in serialized
+    assert "mytokenvalue" not in serialized
+    assert "abcdefghijklmnop" not in serialized
+    assert "<REDACTED>" in serialized
+    assert payload["events"][0]["seq"] == 1
+    assert payload["events"][1]["seq"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Live agent stream: OpenCode v2 SQLite reader
+# ---------------------------------------------------------------------------
+
+
+def _json_part(payload: dict) -> str:
+    return json.dumps(payload)
+
+
+def _build_opencode_db(db_path: Path, root: Path) -> Path:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(
+            "CREATE TABLE session_v2 ("
+            "id TEXT PRIMARY KEY, title TEXT, directory TEXT, model TEXT, agent TEXT, "
+            "time_created INTEGER, time_updated INTEGER, time_busy INTEGER, "
+            "time_idle INTEGER, idle_outcome TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE session_message ("
+            "id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, "
+            "time_created INTEGER, time_updated INTEGER, data TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE session_part ("
+            "message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, "
+            "call_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)"
+        )
+
+        now_ms = int(datetime.now(UTC).timestamp() * 1000)
+        connection.execute(
+            "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "ses_unrelated",
+                "Unrelated maintenance session",
+                "/tmp/somewhere-else",
+                _json_part({"id": "other-model", "providerID": "other"}),
+                None,
+                now_ms - 5_000_000,
+                now_ms - 4_000_000,
+                None,
+                now_ms - 4_000_000,
+                "succeeded",
+            ),
+        )
+        connection.execute(
+            "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "ses_target",
+                f"Exp2 Island 1 ({STREAM_ISLAND}): Crash-resilient NSE delivery-flow sweep",
+                str(root),
+                _json_part(
+                    {"id": "deepseek-v4.1-flash", "providerID": "opencode-go", "variant": "high"}
+                ),
+                "build",
+                now_ms - 60_000,
+                now_ms - 1_000,
+                now_ms - 2_000,
+                None,
+                None,
+            ),
+        )
+
+        messages = [
+            ("m1", 1, "reasoning", _json_part({"type": "reasoning", "text": "Analyse flow."})),
+            (
+                "m2",
+                2,
+                "text",
+                _json_part(
+                    {
+                        "type": "text",
+                        "text": (
+                            "Configured API_KEY=supersecretvalue123 and "
+                            "Bearer abcdefghijklmnop with sk-abcdef123456."
+                        ),
+                    }
+                ),
+            ),
+            (
+                "m3",
+                3,
+                "tool",
+                _json_part(
+                    {
+                        "type": "tool",
+                        "name": "write",
+                        "state": {
+                            "status": "completed",
+                            "input": {
+                                "path": "strategy_step_002.py",
+                                "content": (
+                                    "def generate_signals(panel, params):\n"
+                                    "    return panel.select('close')\n"
+                                ),
+                            },
+                            "content": [{"type": "text", "text": "wrote strategy_step_002.py"}],
+                        },
+                    }
+                ),
+            ),
+            (
+                "m4",
+                4,
+                "tool",
+                _json_part(
+                    {
+                        "type": "tool",
+                        "name": "edit",
+                        "state": {
+                            "status": "completed",
+                            "input": {
+                                "path": "strategy_step_002.py",
+                                "oldString": "return panel",
+                                "newString": "return panel.filter(pl.col('close') > 0)",
+                            },
+                            "content": [{"type": "text", "text": "edited strategy_step_002.py"}],
+                        },
+                    }
+                ),
+            ),
+            (
+                "m5",
+                5,
+                "tool",
+                _json_part(
+                    {
+                        "type": "tool",
+                        "name": "shell",
+                        "state": {
+                            "status": "completed",
+                            "input": {
+                                "command": "stratminer mine --token s3cr3tvalue --config exp.yaml"
+                            },
+                            "content": [{"type": "text", "text": "mined 12 candidates"}],
+                        },
+                    }
+                ),
+            ),
+            (
+                "m6",
+                6,
+                "tool",
+                _json_part(
+                    {
+                        "type": "tool",
+                        "name": "shell",
+                        "state": {
+                            "status": "completed",
+                            "input": {
+                                "command": "stratminer verify --api-key anothersecret99"
+                            },
+                            "content": [{"type": "text", "text": "verification passed"}],
+                        },
+                    }
+                ),
+            ),
+            (
+                "m7",
+                7,
+                "tool",
+                _json_part(
+                    {
+                        "type": "tool",
+                        "name": "read",
+                        "state": {
+                            "status": "completed",
+                            "input": {"path": "/home/dnfy/notes.md"},
+                            "content": [{"type": "text", "text": "notes"}],
+                        },
+                    }
+                ),
+            ),
+        ]
+        for message_id, seq, part_type, data in messages:
+            connection.execute(
+                "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    message_id,
+                    "ses_target",
+                    "assistant",
+                    seq,
+                    now_ms - 50_000 + seq * 100,
+                    now_ms - 50_000 + seq * 100,
+                    "{}",
+                ),
+            )
+            connection.execute(
+                "INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    message_id,
+                    "ses_target",
+                    0,
+                    part_type,
+                    None,
+                    now_ms - 50_000 + seq * 100,
+                    now_ms - 50_000 + seq * 100,
+                    data,
+                ),
+            )
+        connection.commit()
+    finally:
+        connection.close()
+    return db_path
+
+
+def test_agent_stream_reads_opencode_sqlite(tmp_path: Path) -> None:
+    root = tmp_path / "opencode_project"
+    root.mkdir()
+    db_path = _build_opencode_db(tmp_path / "opencode.db", root)
+
+    provider = DashboardDataProvider(root, opencode_db_path=db_path)
+    payload = provider.get_agent_stream(island=STREAM_ISLAND, limit=50)
+
+    assert payload["source"] == "opencode"
+    assert payload["sources_available"] == ["opencode", "reconstructed"]
+    assert payload["is_live"] is True
+    assert payload["live_status"] == "live"
+    assert payload["model"] == "opencode-go/deepseek-v4.1-flash"
+    assert payload["session"]["id"] == "ses_target"
+    assert payload["session"]["is_live"] is True
+    assert STREAM_ISLAND in payload["session"]["title"]
+
+    events = payload["events"]
+    kinds = [event["kind"] for event in events]
+    assert kinds == [
+        "reasoning",
+        "assistant",
+        "tool_code",
+        "tool_code",
+        "tool_mine",
+        "tool_verify",
+        "tool",
+    ]
+    assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
+    assert events[0]["title"] == "Thinking"
+    assert events[1]["title"] == "Research Note"
+    assert events[2]["title"] == "write · strategy_step_002.py"
+    assert events[3]["title"] == "edit · strategy_step_002.py"
+    assert events[4]["title"] == "stratminer mine"
+    assert events[5]["title"] == "stratminer verify"
+    assert events[6]["title"] == "read · notes.md"
+
+    assert "def generate_signals" in events[2]["code_preview"]
+    assert events[3]["code_preview"]
+    assert "+" in events[3]["code_preview"]
+    assert "-" in events[3]["code_preview"]
+
+    assert events[4]["command"].startswith("stratminer mine")
+    assert events[4]["output"] == "mined 12 candidates"
+
+    serialized = json.dumps(payload)
+    for secret in (
+        "supersecretvalue123",
+        "abcdefghijklmnop",
+        "sk-abcdef123456",
+        "s3cr3tvalue",
+        "anothersecret99",
+    ):
+        assert secret not in serialized
+    assert "<REDACTED>" in serialized
+    assert "<REDACTED>" in events[1]["text"]
+    assert "<REDACTED>" in events[4]["command"]
+
+    timestamps = [event["timestamp"] for event in events]
+    assert timestamps == sorted(timestamps)
+
+
+def test_agent_stream_opencode_env_var_and_http(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "opencode_env_project"
+    root.mkdir()
+    db_path = _build_opencode_db(tmp_path / "opencode_env.db", root)
+    monkeypatch.setenv("STRATMINER_OPENCODE_DB", str(db_path))
+
+    provider = DashboardDataProvider(root)
+    assert provider.opencode_db_path == db_path
+    assert provider.get_agent_stream(island=STREAM_ISLAND)["source"] == "opencode"
+
+    with _running_server(root) as url:
+        with httpx.Client(base_url=url, timeout=10.0) as http:
+            payload = _get(
+                http, f"/api/agent-stream?island={STREAM_ISLAND}&limit=20"
+            ).json()
+            assert payload["source"] == "opencode"
+            assert payload["session"]["id"] == "ses_target"
+            assert payload["summary"]["n_trials"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Nifty 50 benchmark overlay on /api/curves
+# ---------------------------------------------------------------------------
+
+
+def _write_indices_parquet(root: Path) -> Path:
+    path = (
+        root
+        / "data"
+        / "splits"
+        / "train_2020-01-01_2023-12-31"
+        / "indices_daily.parquet"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dates = [date(2020, 12, 1) + timedelta(days=offset) for offset in range(400)]
+    closes = [10000.0 + offset * 7.0 + (offset % 5) * 3.0 for offset in range(400)]
+    pl.DataFrame(
+        {
+            "trade_date": pl.Series(dates, dtype=pl.Date),
+            "index_name": ["Nifty 50"] * len(dates),
+            "close": closes,
+        }
+    ).write_parquet(path)
+    return path
+
+
+def test_curves_include_nifty50_benchmark(tmp_path: Path) -> None:
+    root = tmp_path / "benchmark_project"
+    _build_project(root)
+    _write_indices_parquet(root)
+
+    with _running_server(root) as url:
+        with httpx.Client(base_url=url, timeout=10.0) as http:
+            curves = _get(http, "/api/curves?limit=8").json()
+            strategies = [curve for curve in curves if not curve["is_benchmark"]]
+            benchmarks = [curve for curve in curves if curve["is_benchmark"]]
+            assert strategies
+            assert len(benchmarks) == 1
+
+            benchmark = benchmarks[0]
+            assert benchmark["trial_id"] == "__benchmark_nifty50__"
+            assert benchmark["strategy_name"] == "Nifty 50"
+            assert benchmark["agent"] == "benchmark"
+            assert benchmark["base_sharpe"] is None
+            assert benchmark["overall_passed"] is None
+            assert benchmark["sharpe"] is not None
+            assert benchmark["sharpe"] > 0
+            assert benchmark["points"]
+            assert benchmark["points"][0]["equity"] == pytest.approx(1.0)
+            assert benchmark["total_return"] == pytest.approx(
+                benchmark["points"][-1]["equity"] - 1.0, abs=1e-6
+            )
+
+            strategy_dates = [
+                point["date"] for curve in strategies for point in curve["points"]
+            ]
+            benchmark_dates = [point["date"] for point in benchmark["points"]]
+            assert min(benchmark_dates) >= min(strategy_dates)
+            assert max(benchmark_dates) <= max(strategy_dates)
+
+            excluded = _get(http, "/api/curves?limit=8&benchmark=0").json()
+            assert excluded
+            assert all(not curve["is_benchmark"] for curve in excluded)
+            assert all(
+                curve["trial_id"] != "__benchmark_nifty50__" for curve in excluded
+            )
+
+            reversion = _get(http, "/api/curves?island=mean_reversion").json()
+            assert reversion
+            assert all(curve["island"] == "mean_reversion" for curve in reversion)
+            assert any(curve["is_benchmark"] for curve in reversion)
+
+
+def test_curves_gracefully_skip_missing_benchmark(tmp_path: Path) -> None:
+    root = tmp_path / "no_benchmark_project"
+    _build_project(root)
+
+    with _running_server(root) as url:
+        with httpx.Client(base_url=url, timeout=10.0) as http:
+            curves = _get(http, "/api/curves?limit=8").json()
+            assert curves
+            assert all(not curve["is_benchmark"] for curve in curves)
+            assert all(
+                curve["trial_id"] != "__benchmark_nifty50__" for curve in curves
+            )
