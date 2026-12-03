@@ -1728,13 +1728,11 @@
     series.forEach((s) => {
       if (!s.points.length) return;
       let path = "";
-      let prevIndex = -2;
       s.points.forEach((point) => {
         const index = dateIndex.get(point.date);
         if (index === undefined) return;
         const x = xFor(index), y = yFor(point.equity - 1);
-        path += (index === prevIndex + 1 ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1) + " ";
-        prevIndex = index;
+        path += (path ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1) + " ";
       });
       const title = (s.curve.strategy_name || s.curve.trial_id) + " · " + num(s.curve.sharpe, 2);
       if (s.isBenchmark) {
